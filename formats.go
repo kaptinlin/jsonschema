@@ -104,6 +104,10 @@ func IsTime(v any) bool {
 		return false
 	}
 	isInRange := func(str string, minVal, maxVal int) (int, bool) {
+		// strconv.Atoi accepts a leading sign, which RFC 3339 does not.
+		if strings.IndexFunc(str, func(r rune) bool { return !isASCIIDigit(r) }) != -1 {
+			return 0, false
+		}
 		n, err := strconv.Atoi(str)
 		if err != nil {
 			return 0, false
@@ -417,6 +421,10 @@ func IsIPV4(v any) bool {
 		return false
 	}
 	for _, group := range groups {
+		// strconv.Atoi accepts a leading sign, which a dotted-quad octet does not.
+		if strings.IndexFunc(group, func(r rune) bool { return !isASCIIDigit(r) }) != -1 {
+			return false
+		}
 		n, err := strconv.Atoi(group)
 		if err != nil {
 			return false
