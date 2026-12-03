@@ -1,6 +1,6 @@
 module github.com/kaptinlin/jsonschema
 
-go 1.27.0
+go 1.27.4
 
 require (
 	github.com/agentable/go-intl v0.2.14 // indirect
