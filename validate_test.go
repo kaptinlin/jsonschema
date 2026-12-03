@@ -1641,12 +1641,36 @@ func TestIsTimeRFC3339Boundaries(t *testing.T) {
 		{name: "empty fractional seconds", value: "23:59:59.Z", want: false},
 		{name: "invalid offset sign", value: "23:59:59~00:00", want: false},
 		{name: "invalid offset minute", value: "23:59:59+00:60", want: false},
+		{name: "signed hour", value: "+9:30:00Z", want: false},
+		{name: "signed minute", value: "12:+9:00Z", want: false},
+		{name: "signed second", value: "12:00:+9Z", want: false},
+		{name: "signed offset minute", value: "12:00:00+09:+0", want: false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
 			assert.Equal(t, tt.want, IsTime(tt.value))
+		})
+	}
+}
+
+func TestIsIPV4RejectsSignedOctets(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name  string
+		value string
+	}{
+		{name: "leading plus", value: "+1.2.3.4"},
+		{name: "plus in a middle octet", value: "1.+2.3.4"},
+		{name: "negative zero", value: "1.2.3.-0"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			assert.False(t, IsIPV4(tt.value))
 		})
 	}
 }
