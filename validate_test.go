@@ -1644,6 +1644,7 @@ func TestIsTimeRFC3339Boundaries(t *testing.T) {
 		{name: "signed hour", value: "+9:30:00Z", want: false},
 		{name: "signed minute", value: "12:+9:00Z", want: false},
 		{name: "signed second", value: "12:00:+9Z", want: false},
+		{name: "signed offset hour", value: "12:00:00++9:00", want: false},
 		{name: "signed offset minute", value: "12:00:00+09:+0", want: false},
 	}
 	for _, tt := range tests {
@@ -1671,6 +1672,32 @@ func TestIsIPV4RejectsSignedOctets(t *testing.T) {
 			t.Parallel()
 
 			assert.False(t, IsIPV4(tt.value))
+		})
+	}
+}
+
+func TestSignedFormatPartsWithAssertion(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		format  string
+		invalid string
+		valid   string
+	}{
+		{"ipv4", `"+1.2.3.4"`, `"1.2.3.4"`},
+		{"time", `"12:00:00+09:+0"`, `"12:00:00+09:00"`},
+		{"date-time", `"2020-01-01T+9:30:00Z"`, `"2020-01-01T09:30:00Z"`},
+	} {
+		t.Run(tc.format, func(t *testing.T) {
+			document := []byte(`{"format":"` + tc.format + `"}`)
+			annotation, err := NewCompiler().Compile(document)
+			require.NoError(t, err)
+			assertion, err := NewCompiler().SetAssertFormat(true).Compile(document)
+			require.NoError(t, err)
+
+			assert.True(t, annotation.ValidateJSON([]byte(tc.invalid)).IsValid())
+			assert.False(t, assertion.ValidateJSON([]byte(tc.invalid)).IsValid())
+			assert.True(t, assertion.ValidateJSON([]byte(tc.valid)).IsValid())
 		})
 	}
 }

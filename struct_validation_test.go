@@ -1007,3 +1007,76 @@ func TestEmbeddedStructFields(t *testing.T) {
 		}
 	})
 }
+
+func TestValidateStructSkipsNamedUnexportedEmbed(t *testing.T) {
+	type clock = time.Time
+	type record struct {
+		clock `json:"clock"`
+		Name  string `json:"name"`
+	}
+
+	schema := compileTestSchema(t, `{
+		"properties": {"clock": {"type": "string"}},
+		"additionalProperties": false,
+		"patternProperties": {"^name$": {"type": "string"}}
+	}`)
+	value := record{clock: time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC), Name: "example"}
+	if !schema.ValidateStruct(value).IsValid() || !schema.Validate(value).IsValid() {
+		t.Fatal("reflection validation must skip the named unexported field")
+	}
+}
+
+func TestStructFieldPromotionConflicts(t *testing.T) {
+	type Leaf struct {
+		ID string `json:"id"`
+	}
+	type Branch struct{ *Leaf }
+	type Left struct{ Branch }
+	type Right struct{ Branch }
+	type Repeated struct {
+		Left
+		Right
+	}
+	type Plain struct{ Label int }
+	type Tagged struct {
+		Text string `json:"Label"`
+	}
+	type TaggedWinner struct {
+		Plain
+		Tagged
+	}
+	type ShallowWinner struct {
+		TaggedWinner
+		Label int
+	}
+
+	for _, tc := range []struct {
+		name  string
+		value any
+		json  string
+		rule  string
+	}{
+		{
+			"repeated path to tagged leaf",
+			Repeated{Left{Branch{&Leaf{"abc"}}}, Right{Branch{&Leaf{"def"}}}},
+			"{}", `{"maxProperties":0}`,
+		},
+		{
+			"one tag wins a tie",
+			TaggedWinner{Plain{42}, Tagged{"abc"}},
+			`{"Label":"abc"}`, `{"required":["Label"],"properties":{"Label":{"type":"string"}}}`,
+		},
+		{
+			"shallower untagged field wins",
+			ShallowWinner{TaggedWinner{Plain{42}, Tagged{"abc"}}, 7},
+			`{"Label":7}`, `{"required":["Label"],"properties":{"Label":{"type":"integer"}}}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			schema := compileTestSchema(t, tc.rule)
+			if !schema.ValidateStruct(tc.value).IsValid() || !schema.ValidateJSON([]byte(tc.json)).IsValid() {
+				t.Fatal("the struct and its JSON form should both validate")
+			}
+		})
+	}
+}

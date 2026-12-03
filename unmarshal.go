@@ -252,12 +252,12 @@ func (s *Schema) prepareStructObjectForDefaults(data map[string]any, schema *Sch
 
 	fieldCache := getFieldCache(structType)
 	for propName, propSchema := range *schema.Properties {
-		fieldInfo, ok := fieldCache.FieldsByName[propName]
+		fieldInfo, ok := fieldCache[propName]
 		if !ok {
 			continue
 		}
 
-		fieldType := fieldInfo.Type
+		fieldType := fieldInfo.typ
 		if fieldType.Kind() != reflect.Struct || fieldType == reflect.TypeFor[time.Time]() {
 			continue
 		}
@@ -685,17 +685,16 @@ func (s *Schema) unmarshalToStruct(dstVal reflect.Value, data map[string]any) er
 	fieldCache := getFieldCache(structType)
 
 	for jsonName, value := range data {
-		fieldInfo, exists := fieldCache.FieldsByName[jsonName]
+		fieldInfo, exists := fieldCache[jsonName]
 		if !exists {
 			continue // Skip unknown fields
 		}
 
-		fieldVal := settableFieldByIndex(dstVal, fieldInfo.Index)
-		if !fieldVal.IsValid() || !fieldVal.CanSet() {
-			continue // Skip unexported fields
+		fieldVal, err := settableFieldByIndex(dstVal, fieldInfo.index)
+		if err == nil {
+			err = s.setFieldValue(fieldVal, value)
 		}
-
-		if err := s.setFieldValue(fieldVal, value); err != nil {
+		if err != nil {
 			return fmt.Errorf("%w: field '%s': %w", ErrFieldAssignment, jsonName, err)
 		}
 	}
@@ -703,16 +702,14 @@ func (s *Schema) unmarshalToStruct(dstVal reflect.Value, data map[string]any) er
 	return nil
 }
 
-// settableFieldByIndex returns the struct field at index, allocating nil
-// embedded struct pointers on the way like encoding/json does. It returns the
-// zero Value when such a pointer cannot be set.
-func settableFieldByIndex(structValue reflect.Value, index []int) reflect.Value {
+// settableFieldByIndex allocates nil embedded struct pointers along the path.
+func settableFieldByIndex(structValue reflect.Value, index []int) (reflect.Value, error) {
 	fieldVal := structValue
 	for i, fieldIndex := range index {
 		if i > 0 && fieldVal.Kind() == reflect.Pointer {
 			if fieldVal.IsNil() {
 				if !fieldVal.CanSet() {
-					return reflect.Value{}
+					return reflect.Value{}, fmt.Errorf("cannot allocate unexported embedded pointer %v", fieldVal.Type())
 				}
 				fieldVal.Set(reflect.New(fieldVal.Type().Elem()))
 			}
@@ -720,7 +717,7 @@ func settableFieldByIndex(structValue reflect.Value, index []int) reflect.Value 
 		}
 		fieldVal = fieldVal.Field(fieldIndex)
 	}
-	return fieldVal
+	return fieldVal, nil
 }
 
 // setFieldValue sets a struct field value with type conversion
