@@ -27,6 +27,7 @@ go.work.sum
 # Coverage files
 cover.out
 cover.html
+coverage.html
 
 # Local binary folder
 bin/

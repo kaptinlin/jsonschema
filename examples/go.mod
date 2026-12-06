@@ -1,10 +1,11 @@
-module github.com/kaptinlin/jsonschema/examples/i18n
+module github.com/kaptinlin/jsonschema/examples
 
 go 1.27.4
 
-replace github.com/kaptinlin/jsonschema => ../..
-
-require github.com/kaptinlin/jsonschema v0.0.0-00010101000000-000000000000
+require (
+	github.com/google/uuid v1.6.0
+	github.com/kaptinlin/jsonschema v0.0.0
+)
 
 require (
 	github.com/agentable/go-intl v0.2.14 // indirect
@@ -18,3 +19,5 @@ require (
 	golang.org/x/net v0.63.0 // indirect
 	golang.org/x/text v0.44.0 // indirect
 )
+
+replace github.com/kaptinlin/jsonschema => ..

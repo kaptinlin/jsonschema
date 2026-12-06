@@ -36,15 +36,15 @@ Schema creation using fluent constructor API with keywords and validation.
 
 ## Running Examples
 
+The examples share a Go module that uses the library in this checkout. From the repository root, run an example by its directory name.
+
 ```bash
-# Run any example
-cd <example-directory>
-go run main.go
+go -C examples run ./basic
+go -C examples run ./dynamic-defaults
+```
 
-# Or run from project root (for single-file examples)
-go run examples/<example-name>/main.go
+You can also run `go run .` from any example directory. To test all examples from the repository root, run the following command.
 
-# For dynamic defaults example
-cd examples/dynamic-defaults
-go run dynamic_defaults.go
+```bash
+go -C examples test -race ./...
 ```

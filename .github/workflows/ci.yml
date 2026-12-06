@@ -36,6 +36,9 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+          cache-dependency-path: |
+            go.sum
+            examples/go.sum
 
       - name: Install Task
         uses: go-task/setup-task@v2
@@ -63,6 +66,9 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+          cache-dependency-path: |
+            go.sum
+            examples/go.sum
 
       - name: Install Task
         uses: go-task/setup-task@v2
@@ -83,6 +89,13 @@ jobs:
           version: ${{ steps.golangci.outputs.version }}
           args: --timeout=30m --concurrency=1 --path-prefix=.
 
+      - name: Lint examples
+        uses: golangci/golangci-lint-action@v9
+        with:
+          version: ${{ steps.golangci.outputs.version }}
+          working-directory: examples
+          args: --timeout=30m --concurrency=1 --path-prefix=examples
+
   security:
     name: Security
     runs-on: ubuntu-latest
@@ -96,8 +109,15 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+          cache-dependency-path: |
+            go.sum
+            examples/go.sum
 
       - name: Run govulncheck
         run: |
           go install golang.org/x/vuln/cmd/govulncheck@latest
           govulncheck ./...
+
+      - name: Scan example dependencies
+        working-directory: examples
+        run: govulncheck ./...
