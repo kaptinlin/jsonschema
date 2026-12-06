@@ -254,3 +254,11 @@ func TestIDNEmailUsesHostnameValidation(t *testing.T) {
 	assert.False(t, IsEmail("用户@example.com"))
 	assert.True(t, IsIDNEmail("用户@例子.测试"))
 }
+
+func TestEmailRejectsLeadingWhitespace(t *testing.T) {
+	for _, s := range []string{" a@iana.org", "\ta@iana.org", "  a@iana.org", " \"a\"@iana.org"} {
+		assert.False(t, IsEmail(s), "%q", s)
+		assert.False(t, IsIDNEmail(s), "%q", s)
+	}
+	assert.True(t, IsEmail("\" a\"@iana.org"))
+}

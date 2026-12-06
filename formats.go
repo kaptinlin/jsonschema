@@ -364,6 +364,11 @@ func isEmail(s string, international bool) bool {
 		return false
 	}
 
+	// net/mail skips leading spaces and tabs, which are not part of an addr-spec.
+	if s != "" && (s[0] == ' ' || s[0] == '\t') {
+		return false
+	}
+
 	at := strings.LastIndexByte(s, '@')
 	if at <= 0 || at == len(s)-1 || at > 64 {
 		return false
