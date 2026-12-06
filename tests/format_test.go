@@ -715,6 +715,24 @@ func TestCompileBatchVsRegularCompileFormatValidation(t *testing.T) {
 	assert.Greater(t, regularFormatErrors, 0, "Should have format errors")
 }
 
+func TestEmailFormatLeadingWhitespace(t *testing.T) {
+	for _, format := range []string{"email", "idn-email"} {
+		t.Run(format, func(t *testing.T) {
+			definition := fmt.Appendf(nil, `{"type":"string","format":%q}`, format)
+			annotated, err := jsonschema.NewCompiler().Compile(definition)
+			require.NoError(t, err)
+			asserted, err := jsonschema.NewCompiler().SetAssertFormat(true).Compile(definition)
+			require.NoError(t, err)
+
+			for _, input := range []string{`" a@iana.org"`, `"\ta@iana.org"`} {
+				assert.True(t, annotated.ValidateJSON([]byte(input)).IsValid(), "%s", input)
+				assert.False(t, asserted.ValidateJSON([]byte(input)).IsValid(), "%s", input)
+			}
+			assert.True(t, asserted.ValidateJSON([]byte(`"\" a\"@iana.org"`)).IsValid())
+		})
+	}
+}
+
 // TestEmailFormatValidation_IssueCase tests the specific case from GitHub issue
 // where "test.com" (without @) should be considered invalid email format
 func TestEmailFormatValidation_IssueCase(t *testing.T) {
