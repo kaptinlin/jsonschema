@@ -245,6 +245,17 @@ func TestIPAndURIHelpers(t *testing.T) {
 	}
 }
 
+func TestEmailIPv6TagIsCaseInsensitive(t *testing.T) {
+	for _, s := range []string{"a@[IPv6:::1]", "a@[ipv6:::1]", "a@[IPV6:::1]", "a@[iPv6:2001:db8::1]"} {
+		assert.True(t, IsEmail(s), "%q", s)
+		assert.True(t, IsIDNEmail(s), "%q", s)
+	}
+	for _, s := range []string{"a@[ipv6:1.2.3.4]", "a@[ipv6:]", "a@[ipv6::::1]", "a@[ipv4:1.2.3.4]"} {
+		assert.False(t, IsEmail(s), "%q", s)
+		assert.False(t, IsIDNEmail(s), "%q", s)
+	}
+}
+
 func TestIDNEmailUsesHostnameValidation(t *testing.T) {
 	tooLongDomain := strings.Repeat("例.", 31) + "例"
 	assert.False(t, IsIDNHostname(tooLongDomain))

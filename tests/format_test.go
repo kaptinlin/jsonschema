@@ -796,6 +796,21 @@ func TestEmailFormatValidation_IssueCase(t *testing.T) {
 	})
 }
 
+func TestEmailFormatIPv6TagCase(t *testing.T) {
+	for _, format := range []string{"email", "idn-email"} {
+		t.Run(format, func(t *testing.T) {
+			definition := fmt.Appendf(nil, `{"type":"string","format":%q}`, format)
+			asserted, err := jsonschema.NewCompiler().SetAssertFormat(true).Compile(definition)
+			require.NoError(t, err)
+
+			for _, input := range []string{`"a@[IPv6:::1]"`, `"a@[ipv6:::1]"`, `"a@[IPV6:::1]"`} {
+				assert.True(t, asserted.ValidateJSON([]byte(input)).IsValid(), "%s", input)
+			}
+			assert.False(t, asserted.ValidateJSON([]byte(`"a@[ipv6:1.2.3.4]"`)).IsValid())
+		})
+	}
+}
+
 // TestEmailFormatValidation_CompilerMethods tests different ways to enable format validation
 func TestEmailFormatValidation_CompilerMethods(t *testing.T) {
 	t.Run("Method 1: Using Compiler.Compile", func(t *testing.T) {

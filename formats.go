@@ -375,10 +375,13 @@ func isEmail(s string, international bool) bool {
 	switch {
 	case len(domain) >= 2 && domain[0] == '[' && domain[len(domain)-1] == ']':
 		ip := domain[1 : len(domain)-1]
-		if ipv6, ok := strings.CutPrefix(ip, "IPv6:"); ok {
-			if !IsIPV6(ipv6) {
+		// The "IPv6:" tag is case-insensitive (RFC 5321, section 4.1.3; RFC 5234, section 2.3).
+		if len(ip) >= 5 && strings.EqualFold(ip[:5], "IPv6:") {
+			if !IsIPV6(ip[5:]) {
 				return false
 			}
+			// net/mail only accepts the tag spelled "IPv6:".
+			s = s[:at+1] + "[IPv6:" + ip[5:] + "]"
 		} else if !IsIPV4(ip) {
 			return false
 		}
