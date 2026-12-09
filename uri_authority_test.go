@@ -1,6 +1,10 @@
 package jsonschema
 
-import "github.com/stretchr/testify/assert"
+import (
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+)
 
 func TestURIAuthorityRejectsMultipleAtSigns(t *testing.T) {
 	for _, s := range []string{"//a@b@example.com/", "http://a@b@example.com/", "//@@/"} {
