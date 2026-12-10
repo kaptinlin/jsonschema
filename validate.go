@@ -768,10 +768,12 @@ func (ds *DynamicScope) Size() int {
 
 // LookupDynamicAnchor searches for a dynamic anchor in the dynamic scope.
 func (ds *DynamicScope) LookupDynamicAnchor(anchor string) *Schema {
-	// use the first schema dynamic anchor matching the anchor
+	// The outermost schema resource that defines the anchor wins. A $ref to
+	// "other#/$defs/x" enters the "other" resource even though its root is not
+	// evaluated, so check the resource of each scope entry.
 	for _, schema := range ds.schemas {
-		if schema.dynamicAnchors != nil && schema.dynamicAnchors[anchor] != nil {
-			return schema.dynamicAnchors[anchor]
+		if target := schema.scopeSchema().dynamicAnchors[anchor]; target != nil {
+			return target
 		}
 	}
 
