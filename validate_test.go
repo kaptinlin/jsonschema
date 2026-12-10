@@ -1292,6 +1292,61 @@ func TestDynamicRefValidatesAgainstResolvedDynamicAnchor(t *testing.T) {
 	assert.False(t, result.IsValid())
 }
 
+func TestDynamicRefFindsAnchorInResourceEnteredThroughPointerRef(t *testing.T) {
+	// The $ref chain enters "second" and "third" through "#/$defs/stuff",
+	// never through their roots. Both resources are still in the dynamic
+	// scope, so "#name" must resolve to the outermost anchor: maxLength 2.
+	compiler := NewCompiler()
+	schema, err := compiler.Compile([]byte(`{
+		"$id": "https://example.com/dynamic-scope/base",
+		"$ref": "first#/$defs/stuff",
+		"$defs": {
+			"first": {
+				"$id": "first",
+				"$defs": {"stuff": {"$ref": "second#/$defs/stuff"}}
+			},
+			"second": {
+				"$id": "second",
+				"$defs": {
+					"stuff": {"$ref": "third#/$defs/stuff"},
+					"name": {"$dynamicAnchor": "name", "maxLength": 2}
+				}
+			},
+			"third": {
+				"$id": "third",
+				"$defs": {
+					"stuff": {
+						"type": "object",
+						"properties": {"name": {"$dynamicRef": "#name"}}
+					},
+					"name": {"$dynamicAnchor": "name", "maxLength": 3}
+				}
+			}
+		}
+	}`))
+	require.NoError(t, err)
+
+	type record struct {
+		Name string `json:"name"`
+	}
+	tests := []struct {
+		name  string
+		valid bool
+	}{
+		{name: "hi", valid: true},
+		{name: "hey", valid: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			object := map[string]any{"name": tt.name}
+			assert.Equal(t, tt.valid, schema.Validate(object).IsValid(), "Validate")
+			assert.Equal(t, tt.valid, schema.ValidateMap(object).IsValid(), "ValidateMap")
+			assert.Equal(t, tt.valid, schema.ValidateStruct(record{Name: tt.name}).IsValid(), "ValidateStruct")
+			assert.Equal(t, tt.valid, schema.ValidateJSON([]byte(`{"name":"`+tt.name+`"}`)).IsValid(), "ValidateJSON")
+		})
+	}
+}
+
 func TestConditionalThenAndElseBranchesReportMismatches(t *testing.T) {
 	schema := If(Object(Prop("kind", Const("premium")))).Then(
 		Object(Prop("features", Array(MinItems(2)))),
