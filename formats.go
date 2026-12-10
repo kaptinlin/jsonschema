@@ -525,6 +525,10 @@ func validIdentifierCharacters(s string, allowIRI bool) bool {
 		if !validIdentifierComponent(authority, ":@[]", allowIRI, false) {
 			return false
 		}
+		// RFC 3986 authority = [ userinfo "@" ] host [ ":" port ]; "@" is not allowed in userinfo.
+		if strings.Count(authority, "@") > 1 {
+			return false
+		}
 		if hasPath {
 			location = "/" + path
 		} else {
