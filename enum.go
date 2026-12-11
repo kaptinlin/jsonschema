@@ -14,6 +14,7 @@ func valuesEqual(a, b any) bool {
 // According to the JSON Schema Draft 2020-12:
 //   - The value of the "enum" keyword must be an array.
 //   - This array should have at least one element, and all elements should be unique.
+//     An empty array is still valid, and no instance validates against it.
 //   - An instance validates successfully against this keyword if its value is equal to one of the elements in the array.
 //   - Elements in the array might be of any type, including null.
 //
@@ -22,10 +23,6 @@ func valuesEqual(a, b any) bool {
 //
 // Reference: https://json-schema.org/draft/2020-12/json-schema-validation#name-enum
 func evaluateEnum(schema *Schema, instance any) *EvaluationError {
-	if len(schema.Enum) == 0 {
-		return nil
-	}
-
 	allowed := make([]string, 0, len(schema.Enum))
 
 	for _, enumValue := range schema.Enum {
