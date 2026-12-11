@@ -692,26 +692,43 @@ func IsJSONPointer(v any) bool {
 
 // IsRelativeJSONPointer tells whether given string is a valid Relative JSON Pointer.
 //
-// see https://tools.ietf.org/html/draft-handrews-relative-json-pointer-01#section-3
+// see https://datatracker.ietf.org/doc/html/draft-bhutton-relative-json-pointer-00#section-3
 func IsRelativeJSONPointer(v any) bool {
 	s, ok := v.(string)
 	if !ok {
 		return true
 	}
-	if s == "" {
+	s, ok = cutNonNegativeInteger(s)
+	if !ok {
 		return false
 	}
-	switch {
-	case s[0] == '0':
-		s = s[1:]
-	case s[0] >= '0' && s[0] <= '9':
-		for s != "" && s[0] >= '0' && s[0] <= '9' {
-			s = s[1:]
+	if s == "#" {
+		return true
+	}
+	// an index manipulation, such as the "-1" in "0-1/foo", may come before
+	// a JSON Pointer
+	if s != "" && (s[0] == '+' || s[0] == '-') {
+		if s, ok = cutNonNegativeInteger(s[1:]); !ok {
+			return false
 		}
-	default:
-		return false
 	}
-	return s == "#" || IsJSONPointer(s)
+	return IsJSONPointer(s)
+}
+
+// cutNonNegativeInteger removes a non-negative integer without leading zeros
+// from the start of s and returns the rest.
+func cutNonNegativeInteger(s string) (string, bool) {
+	switch {
+	case s == "" || s[0] < '0' || s[0] > '9':
+		return s, false
+	case s[0] == '0':
+		return s[1:], true
+	}
+	i := 1
+	for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+		i++
+	}
+	return s[i:], true
 }
 
 // IsUUID tells whether given string is a valid uuid format
