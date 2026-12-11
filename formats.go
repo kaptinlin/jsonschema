@@ -392,6 +392,14 @@ func isEmail(s string, international bool) bool {
 		}
 	}
 
+	// net/mail rejects an empty quoted-string local part, but RFC 5321 allows it
+	// (quoted-string = DQUOTE *qcontent DQUOTE), and the JSON Schema test suite
+	// marks an empty quoted local part valid. Substitute a non-empty quoted
+	// local part so the parser accepts it. The domain was already checked above.
+	if strings.HasPrefix(s, "\"\"@") {
+		s = "\"x\"" + s[2:]
+	}
+
 	_, err := mail.ParseAddress(s)
 	return err == nil
 }
