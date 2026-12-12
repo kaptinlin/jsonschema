@@ -13,7 +13,7 @@ import (
 func TestNewSupportsAllEmbeddedLocales(t *testing.T) {
 	t.Parallel()
 
-	locales := []string{"en", "de-DE", "es-ES", "fr-FR", "ja-JP", "ko-KR", "pt-BR", "zh-Hans", "zh-Hant"}
+	locales := []string{"en", "de-DE", "es-ES", "fr-FR", "ja-JP", "ko-KR", "pt-BR", "zh-Hans", "zh-Hant", "ar"}
 	for _, locale := range locales {
 		t.Run(locale, func(t *testing.T) {
 			t.Parallel()

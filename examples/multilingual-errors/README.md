@@ -20,6 +20,7 @@ This example demonstrates how the `DetailedErrors` method integrates with the op
 7. **German (de-DE)**
 8. **Spanish (es-ES)**
 9. **Portuguese, Brazil (pt-BR)**
+10. **Arabic (ar)**
 
 ## Usage
 
