@@ -447,6 +447,7 @@ if err != nil {
 - `de-DE` - German
 - `es-ES` - Spanish
 - `pt-BR` - Portuguese (Brazil)
+- `ar` - Arabic
 
 ## Common Patterns
 

@@ -436,6 +436,7 @@ for field, message := range localizedList.Errors {
 - German (de-DE)
 - Spanish (es-ES)
 - Portuguese (pt-BR)
+- Arabic (ar)
 
 Missing translations fall back to the built-in English message; localization never fails. To use a different backend entirely, implement the one-method `jsonschema.Translator` interface.
 
