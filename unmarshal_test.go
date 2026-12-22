@@ -2,7 +2,10 @@ package jsonschema
 
 import (
 	stdjson "encoding/json"
+	"fmt"
+	"net"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -1753,4 +1756,113 @@ func TestUnmarshalUnexportedEmbeddedPointer(t *testing.T) {
 			assert.Equal(t, tc.want, out.ID)
 		})
 	}
+}
+
+type textLevel string
+
+func (l *textLevel) UnmarshalText(text []byte) error {
+	switch string(text) {
+	case "LOW", "HIGH":
+		*l = textLevel(strings.ToLower(string(text)))
+		return nil
+	default:
+		return fmt.Errorf("unknown level %q", text)
+	}
+}
+
+type plainName string
+
+type codecFields struct {
+	Bytes    []byte             `json:"bytes,omitempty"`
+	BytesPtr *[]byte            `json:"bytesPtr,omitempty"`
+	List     [][]byte           `json:"list,omitempty"`
+	IP       net.IP             `json:"ip,omitempty"`
+	Raw      stdjson.RawMessage `json:"raw,omitempty"`
+	Level    textLevel          `json:"level,omitempty"`
+	LevelPtr *textLevel         `json:"levelPtr,omitempty"`
+	Text     string             `json:"text,omitempty"`
+	TextPtr  *string            `json:"textPtr,omitempty"`
+	Name     plainName          `json:"name,omitempty"`
+	NamePtr  *plainName         `json:"namePtr,omitempty"`
+	When     time.Time          `json:"when,omitzero"`
+	WhenPtr  *time.Time         `json:"whenPtr,omitempty"`
+	Timeout  time.Duration      `json:"timeout,omitzero"`
+}
+
+func TestUnmarshalStringsUseCodec(t *testing.T) {
+	when := time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
+	tests := []struct {
+		name string
+		src  any
+		want codecFields
+	}{
+		{"bytes", []byte(`{"bytes":"aGVsbG8="}`), codecFields{Bytes: []byte("hello")}},
+		{"pointer to bytes", []byte(`{"bytesPtr":"aGVsbG8="}`), codecFields{BytesPtr: new([]byte("hello"))}},
+		{"slice of bytes", []byte(`{"list":["aGVsbG8="]}`), codecFields{List: [][]byte{[]byte("hello")}}},
+		{"bytes from struct", codecFields{Bytes: []byte("hello")}, codecFields{Bytes: []byte("hello")}},
+		{"IP", []byte(`{"ip":"10.0.0.1"}`), codecFields{IP: net.ParseIP("10.0.0.1")}},
+		{"raw message", []byte(`{"raw":"hi"}`), codecFields{Raw: stdjson.RawMessage(`"hi"`)}},
+		{"text unmarshaler", []byte(`{"level":"HIGH"}`), codecFields{Level: "high"}},
+		{"pointer to text unmarshaler", []byte(`{"levelPtr":"HIGH"}`), codecFields{LevelPtr: new(textLevel("high"))}},
+		{"named string", []byte(`{"name":"bob","namePtr":"amy"}`), codecFields{Name: "bob", NamePtr: new(plainName("amy"))}},
+		{"string from named string", map[string]any{"text": plainName("bob")}, codecFields{Text: "bob"}},
+		{"string from bytes", map[string]any{"text": []byte("bob")}, codecFields{Text: "bob"}},
+		{"time", []byte(`{"when":"2026-05-01","whenPtr":"2026-05-01"}`), codecFields{When: when, WhenPtr: &when}},
+		{"duration from int", map[string]any{"timeout": 5}, codecFields{Timeout: 5}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var got codecFields
+			require.NoError(t, Object().Unmarshal(&got, tt.src))
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestUnmarshalStringsUseCodecErrors(t *testing.T) {
+	tests := []struct {
+		name string
+		src  map[string]any
+	}{
+		{"invalid base64", map[string]any{"bytes": "%%"}},
+		{"rejected text", map[string]any{"level": "MEDIUM"}},
+		{"rejected text behind pointer", map[string]any{"levelPtr": "MEDIUM"}},
+		{"integer into string", map[string]any{"text": 65}},
+		{"integer into string pointer", map[string]any{"textPtr": 65}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var got codecFields
+			require.ErrorIs(t, Object().Unmarshal(&got, tt.src), ErrTypeConversion)
+		})
+	}
+}
+
+func TestUnmarshalStringDefaultsUseCodec(t *testing.T) {
+	schema := Object(
+		Prop("bytes", String(Default("aGVsbG8="))),
+		Prop("ip", String(Default("10.0.0.1"))),
+		Prop("levelPtr", String(Default("HIGH"))),
+		Prop("name", String(Default("bob"))),
+		Prop("when", String(Default("2026-05-01"))),
+	)
+	var got codecFields
+	require.NoError(t, schema.Unmarshal(&got, map[string]any{}))
+	assert.Equal(t, codecFields{
+		Bytes:    []byte("hello"),
+		IP:       net.ParseIP("10.0.0.1"),
+		LevelPtr: new(textLevel("high")),
+		Name:     "bob",
+		When:     time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC),
+	}, got)
+}
+
+func TestUnmarshalReplacesStringPointer(t *testing.T) {
+	text := "before"
+	got := codecFields{TextPtr: &text}
+	require.NoError(t, Object().Unmarshal(&got, []byte(`{"textPtr":"after"}`)))
+	assert.Equal(t, "after", *got.TextPtr)
+	assert.Equal(t, "before", text)
 }
