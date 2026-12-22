@@ -82,7 +82,7 @@ type Schema struct {
 
 	// Any validation keywords, see https://json-schema.org/draft/2020-12/json-schema-validation#section-6.1
 	Type  SchemaType  `json:"type,omitempty"`  // Can be a single type or an array of types.
-	Enum  []any       `json:"enum,omitempty"`  // Enumerated values for the property.
+	Enum  []any       `json:"enum,omitzero"`   // Enumerated values for the property.
 	Const *ConstValue `json:"const,omitempty"` // Constant value for the property.
 
 	// Numeric validation keywords, see https://json-schema.org/draft/2020-12/json-schema-validation#section-6.2
