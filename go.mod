@@ -1,6 +1,6 @@
 module github.com/kaptinlin/jsonschema
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/agentable/go-intl v0.2.14 // indirect
@@ -17,5 +17,5 @@ require (
 	github.com/kaptinlin/jsonpointer v0.4.28
 	github.com/stretchr/testify v1.12.1
 	github.com/yosida95/uritemplate/v3 v3.0.2
-	golang.org/x/net v0.63.0
+	golang.org/x/net v0.64.0
 )

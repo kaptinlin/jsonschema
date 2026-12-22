@@ -1,6 +1,6 @@
 module github.com/kaptinlin/jsonschema/examples
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/google/uuid v1.6.0
@@ -16,7 +16,7 @@ require (
 	github.com/kaptinlin/jsonpointer v0.4.28 // indirect
 	github.com/kaptinlin/messageformat-go/mf1 v0.8.3 // indirect
 	github.com/yosida95/uritemplate/v3 v3.0.2 // indirect
-	golang.org/x/net v0.63.0 // indirect
+	golang.org/x/net v0.64.0 // indirect
 	golang.org/x/text v0.44.0 // indirect
 )
 
