@@ -735,7 +735,7 @@ func (s *Schema) setFieldValue(fieldVal reflect.Value, value any) error {
 		return nil
 	}
 	if _, ok := value.(stdjson.Number); ok {
-		return s.setComplexValue(fieldVal, value)
+		return s.decodeFieldValue(fieldVal, value)
 	}
 
 	// Handle pointer fields
@@ -743,38 +743,21 @@ func (s *Schema) setFieldValue(fieldVal reflect.Value, value any) error {
 		return s.setPointerValue(fieldVal, valueVal, fieldType)
 	}
 
-	// A Go conversion involving a string skips base64, UnmarshalText and similar,
-	// and turns an integer into a character.
-	isString := valueVal.Kind() == reflect.String
+	// Preserve byte and rune slice conversions to strings, but leave other
+	// string conversions to the codec (base64, UnmarshalText, etc.).
+	fromString := valueVal.Kind() == reflect.String
 	intoString := fieldType.Kind() == reflect.String && valueVal.Kind() != reflect.Slice
-	if (isString || intoString) && fieldType != reflect.TypeFor[time.Time]() {
-		if err := s.setComplexValue(fieldVal, value); err != nil {
-			return fmt.Errorf("%w: %w", ErrTypeConversion, err)
-		}
-		return nil
-	}
-
-	// Type conversion for compatible types
-	if valueVal.Type().ConvertibleTo(fieldType) {
+	if !fromString && !intoString && valueVal.Type().ConvertibleTo(fieldType) {
 		fieldVal.Set(valueVal.Convert(fieldType))
 		return nil
 	}
-	// Special handling for time.Time
 	if fieldType == reflect.TypeFor[time.Time]() {
 		return s.setTimeValue(fieldVal, value)
 	}
-
-	// Handle slices
-	if fieldType.Kind() == reflect.Slice {
-		return s.setSliceValue(fieldVal, value)
+	if items, ok := value.([]any); ok && fieldType.Kind() == reflect.Slice {
+		return s.setSliceValue(fieldVal, items)
 	}
-
-	// Handle nested structs and maps
-	if fieldType.Kind() == reflect.Struct || fieldType.Kind() == reflect.Map {
-		return s.setComplexValue(fieldVal, value)
-	}
-
-	return fmt.Errorf("%w: cannot convert %T to %v", ErrTypeConversion, value, fieldType)
+	return s.decodeFieldValue(fieldVal, value)
 }
 
 // setNilValue handles nil value assignment
@@ -802,43 +785,28 @@ func (s *Schema) setPointerValue(fieldVal reflect.Value, valueVal reflect.Value,
 	return s.setFieldValue(fieldVal.Elem(), valueVal.Interface())
 }
 
-// setSliceValue handles slice field assignment
-func (s *Schema) setSliceValue(fieldVal reflect.Value, value any) error {
-	if sliceVal, ok := value.([]any); ok {
-		sliceType := fieldVal.Type()
-		newSlice := reflect.MakeSlice(sliceType, 0, len(sliceVal))
-
-		elemType := sliceType.Elem()
-		for _, item := range sliceVal {
-			elemVal := reflect.New(elemType).Elem()
-
-			if err := s.setFieldValue(elemVal, item); err != nil {
-				jsonData, encErr := s.Compiler().jsonEncoder(item)
-				if encErr != nil {
-					return fmt.Errorf("%w: %w", ErrNestedValueEncode, encErr)
-				}
-				if decErr := s.Compiler().jsonDecoder(jsonData, elemVal.Addr().Interface()); decErr != nil {
-					return fmt.Errorf("%w: %w", ErrTypeConversion, decErr)
-				}
-			}
-
-			newSlice = reflect.Append(newSlice, elemVal)
+// setSliceValue uses the same conversion rules as individual fields. A codec
+// error is final: retrying could hide the error or repeat caller side effects.
+func (s *Schema) setSliceValue(fieldVal reflect.Value, items []any) error {
+	result := reflect.MakeSlice(fieldVal.Type(), len(items), len(items))
+	for i, item := range items {
+		if err := s.setFieldValue(result.Index(i), item); err != nil {
+			return fmt.Errorf("item %d: %w", i, err)
 		}
-
-		fieldVal.Set(newSlice)
-		return nil
 	}
-
-	return s.setComplexValue(fieldVal, value)
+	fieldVal.Set(result)
+	return nil
 }
 
-// setComplexValue handles nested structs and maps
-func (s *Schema) setComplexValue(fieldVal reflect.Value, value any) error {
-	jsonData, err := s.Compiler().jsonEncoder(value)
+func (s *Schema) decodeFieldValue(fieldVal reflect.Value, value any) error {
+	data, err := s.Compiler().jsonEncoder(value)
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrNestedValueEncode, err)
 	}
-	return s.Compiler().jsonDecoder(jsonData, fieldVal.Addr().Interface())
+	if err := s.Compiler().jsonDecoder(data, fieldVal.Addr().Interface()); err != nil {
+		return fmt.Errorf("%w: %w", ErrTypeConversion, err)
+	}
+	return nil
 }
 
 // setTimeValue handles time.Time field assignment from various string formats

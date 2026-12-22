@@ -2,6 +2,7 @@ package jsonschema
 
 import (
 	stdjson "encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"reflect"
@@ -1865,4 +1866,36 @@ func TestUnmarshalReplacesStringPointer(t *testing.T) {
 	require.NoError(t, Object().Unmarshal(&got, []byte(`{"textPtr":"after"}`)))
 	assert.Equal(t, "after", *got.TextPtr)
 	assert.Equal(t, "before", text)
+}
+
+func TestUnmarshalDoesNotRetryRejectedSliceElements(t *testing.T) {
+	rejected := errors.New("rejected by decoder")
+	calls := 0
+	compiler := NewCompiler().WithDecoderJSON(func(data []byte, dst any) error {
+		if _, ok := dst.(*textLevel); ok {
+			calls++
+			if calls == 1 {
+				return rejected
+			}
+		}
+		return stdjson.Unmarshal(data, dst)
+	})
+	schema, err := compiler.Compile([]byte(`{}`))
+	require.NoError(t, err)
+	var dst struct {
+		Levels []textLevel `json:"levels"`
+	}
+	err = schema.Unmarshal(&dst, []byte(`{"levels":["HIGH"]}`))
+	assert.ErrorIs(t, err, rejected)
+	assert.ErrorIs(t, err, ErrTypeConversion)
+	assert.Equal(t, 1, calls)
+	assert.Nil(t, dst.Levels)
+}
+
+func TestUnmarshalSliceOfArrays(t *testing.T) {
+	var dst struct {
+		Points [][2]int `json:"points"`
+	}
+	require.NoError(t, Object().Unmarshal(&dst, []byte(`{"points":[[1,2]]}`)))
+	assert.Equal(t, [][2]int{{1, 2}}, dst.Points)
 }
