@@ -29,7 +29,7 @@ Comprehensive error handling patterns and validation failure management.
 Multilingual error messages using Chinese (zh-Hans) and English locales with ToLocalizedList.
 
 ### 🌐 [Multilingual Errors](./multilingual-errors/)
-Advanced multilingual error handling with DetailedErrors method supporting 9 languages.
+Render detailed validation errors in multiple languages with `LocalizedDetailedErrors`.
 
 ### 🏗️ [Constructor](./constructor/)
 Schema creation using fluent constructor API with keywords and validation.

@@ -1,6 +1,7 @@
 package i18n_test
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -24,6 +25,29 @@ func TestNewSupportsAllEmbeddedLocales(t *testing.T) {
 			message, ok := translator.Translate("string_too_short", map[string]any{"min_length": 3})
 			assert.True(t, ok, "built-in catalog should translate string_too_short")
 			assert.NotEmpty(t, message)
+		})
+	}
+}
+
+func TestArabicContentErrors(t *testing.T) {
+	t.Parallel()
+	ar, err := i18n.New("ar")
+	require.NoError(t, err)
+
+	for _, tt := range []struct{ keyword, value string }{
+		{"contentEncoding", "rot13"},
+		{"contentEncoding", "base64"},
+		{"contentMediaType", "application/unknown"},
+		{"contentMediaType", "application/json"},
+	} {
+		t.Run(tt.value, func(t *testing.T) {
+			schema, err := jsonschema.NewCompiler().Compile([]byte(fmt.Sprintf(`{%q:%q}`, tt.keyword, tt.value)))
+			require.NoError(t, err)
+			result := schema.Validate("!!!!")
+			require.False(t, result.IsValid())
+			message := result.LocalizedDetailedErrors(ar)[tt.keyword]
+			assert.Contains(t, message, tt.value)
+			assert.NotEqual(t, result.DetailedErrors()[tt.keyword], message)
 		})
 	}
 }

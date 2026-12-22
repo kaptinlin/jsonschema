@@ -4,7 +4,7 @@ This example demonstrates how the `DetailedErrors` method integrates with the op
 
 ## Features
 
-- ✅ **Full multilingual support** — error messages in 9 languages
+- ✅ **Full multilingual support** — error messages in 10 built-in locales
 - ✅ **Consistent error counts** — every language returns the same number of detailed errors
 - ✅ **Stable error paths** — field paths are identical across languages
 - ✅ **Opt-in localization** — the root package has zero Intl dependencies; import the `i18n` subpackage only when you need it
