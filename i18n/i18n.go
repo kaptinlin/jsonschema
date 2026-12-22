@@ -26,7 +26,7 @@ var localesFS embed.FS
 const defaultLocale = "en"
 
 // locales lists the built-in translation catalogs; the default locale is first.
-var locales = []string{defaultLocale, "de-DE", "es-ES", "fr-FR", "ja-JP", "ko-KR", "pt-BR", "zh-Hans", "zh-Hant"}
+var locales = []string{defaultLocale, "de-DE", "es-ES", "fr-FR", "ja-JP", "ko-KR", "pt-BR", "zh-Hans", "zh-Hant", "ar"}
 
 // loadBundle parses the embedded catalogs once; the bundle is read-only afterwards.
 var loadBundle = sync.OnceValues(func() (*goi18n.I18n, error) {

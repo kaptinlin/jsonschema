@@ -268,7 +268,7 @@ for path, message := range result.LocalizedDetailedErrors(zh) {
 }
 ```
 
-Built-in locales: `en`, `de-DE`, `es-ES`, `fr-FR`, `ja-JP`, `ko-KR`, `pt-BR`, `zh-Hans`, `zh-Hant`. Missing translations fall back to the built-in English message; localization never fails.
+Built-in locales: `en`, `de-DE`, `es-ES`, `fr-FR`, `ja-JP`, `ko-KR`, `pt-BR`, `zh-Hans`, `zh-Hant`, `ar`. Missing translations fall back to the built-in English message; localization never fails.
 
 Don't want `go-i18n`? Implement the one-method `jsonschema.Translator` interface with any backend — a database, gettext, or a hardcoded map.
 
