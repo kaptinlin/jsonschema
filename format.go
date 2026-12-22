@@ -1,5 +1,7 @@
 package jsonschema
 
+import "reflect"
+
 // evaluateFormat applies dialect-required or caller-requested format assertion.
 // Compiler-specific validators take precedence over the package registry.
 func evaluateFormat(schema *Schema, value any) *EvaluationError {
@@ -14,7 +16,7 @@ func evaluateFormat(schema *Schema, value any) *EvaluationError {
 	}
 
 	formatName := *schema.Format
-	validator, typeName, ok := lookupFormat(compiler, formatName)
+	validator, typeName, ok := schema.lookupFormat(compiler, formatName)
 	if !ok {
 		if schema.formatAssertion {
 			return NewEvaluationError("format", "unknown_format", "Unknown format '{format}'", map[string]any{"format": formatName})
@@ -35,7 +37,7 @@ func evaluateFormat(schema *Schema, value any) *EvaluationError {
 	return nil
 }
 
-func lookupFormat(compiler *Compiler, name string) (func(any) bool, string, bool) {
+func (s *Schema) lookupFormat(compiler *Compiler, name string) (func(any) bool, string, bool) {
 	if compiler != nil {
 		compiler.customFormatsRW.RLock()
 		formatDef, ok := compiler.customFormats[name]
@@ -44,6 +46,15 @@ func lookupFormat(compiler *Compiler, name string) (func(any) bool, string, bool
 			return formatDef.Validate, formatDef.Type, true
 		}
 	}
-	validator, ok := Formats[name]
-	return validator, "", ok && validator != nil
+	validator := Formats[name]
+	if validator == nil {
+		return nil, "", false
+	}
+	if name == FormatRelativeJSONPointer && !s.formatAssertion && s.Dialect().usesLegacyRelativeJSONPointer() {
+		// Only specialize the built-in function, never a caller's replacement in Formats.
+		if reflect.ValueOf(validator).Pointer() == reflect.ValueOf(IsRelativeJSONPointer).Pointer() {
+			validator = isLegacyRelativeJSONPointer
+		}
+	}
+	return validator, "", true
 }

@@ -100,7 +100,7 @@ func (s *Schema) applyDialect(
 		s.formatAssertion = behavior.formatAssertion
 	}
 	if s.formatAssertion && s.Format != nil {
-		if _, _, ok := lookupFormat(compiler, *s.Format); !ok {
+		if _, _, ok := s.lookupFormat(compiler, *s.Format); !ok {
 			return fmt.Errorf("%w: %s", ErrUnknownFormat, *s.Format)
 		}
 	}
@@ -375,6 +375,15 @@ func (d Dialect) supportsLegacyDependencies() bool {
 }
 
 func (d Dialect) usesLegacyTupleItems() bool {
+	switch d {
+	case Draft201909, Draft7, Draft6, Draft4:
+		return true
+	default:
+		return false
+	}
+}
+
+func (d Dialect) usesLegacyRelativeJSONPointer() bool {
 	switch d {
 	case Draft201909, Draft7, Draft6, Draft4:
 		return true

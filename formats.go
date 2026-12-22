@@ -702,6 +702,14 @@ func IsJSONPointer(v any) bool {
 //
 // see https://datatracker.ietf.org/doc/html/draft-bhutton-relative-json-pointer-00#section-3
 func IsRelativeJSONPointer(v any) bool {
+	return isRelativeJSONPointer(v, true)
+}
+
+func isLegacyRelativeJSONPointer(v any) bool {
+	return isRelativeJSONPointer(v, false)
+}
+
+func isRelativeJSONPointer(v any, allowIndex bool) bool {
 	s, ok := v.(string)
 	if !ok {
 		return true
@@ -713,9 +721,8 @@ func IsRelativeJSONPointer(v any) bool {
 	if s == "#" {
 		return true
 	}
-	// an index manipulation, such as the "-1" in "0-1/foo", may come before
-	// a JSON Pointer
-	if s != "" && (s[0] == '+' || s[0] == '-') {
+	// Index manipulation (e.g. the -1 in 0-1/foo) was added after Draft 2019-09.
+	if allowIndex && s != "" && (s[0] == '+' || s[0] == '-') {
 		if s, ok = cutNonNegativeInteger(s[1:]); !ok {
 			return false
 		}

@@ -119,6 +119,12 @@ strings; `NewRat`'s explicit numeric-string constructor support remains separate
 The registry also retains compatibility aliases and extensions: `period`,
 `ip-address`, and `uriref`.
 
+`IsRelativeJSONPointer` and the Draft 2020-12 built-in validator accept index
+adjustments such as `0-1` and `1+2/foo` following the grammar in
+[draft-bhutton-relative-json-pointer-00](https://datatracker.ietf.org/doc/html/draft-bhutton-relative-json-pointer-00#section-3).
+Draft 2019-09 and older dialects retain the earlier syntax without adjustments.
+The `#` form follows the integer directly (`0#`, not `0-1#`).
+
 The IDN validators use `golang.org/x/net/idna` for registration, Punycode,
 DNS-length, and bidirectional checks. They provide the minimal syntactic
 validation required by Format-Assertion and do not claim exhaustive RFC 5892

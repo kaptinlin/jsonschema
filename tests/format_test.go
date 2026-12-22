@@ -92,6 +92,67 @@ func TestFormatRelativeJsonPointerForTestSuite(t *testing.T) {
 	testJSONSchemaTestSuiteWithFilePath(t, "../testdata/JSON-Schema-Test-Suite/tests/draft2020-12/optional/format/relative-json-pointer.json")
 }
 
+func TestRelativeJSONPointerByDialect(t *testing.T) {
+	const doc = `{"properties":{"path":{"format":"relative-json-pointer"}}}`
+	type document struct {
+		Path string `json:"path"`
+	}
+	for _, dialect := range []jsonschema.Dialect{
+		jsonschema.Draft4, jsonschema.Draft6, jsonschema.Draft7, jsonschema.Draft201909, jsonschema.Draft202012,
+	} {
+		t.Run(string(dialect), func(t *testing.T) {
+			c := jsonschema.NewCompiler().SetDefaultDialect(dialect).SetAssertFormat(true)
+			s, err := c.Compile([]byte(doc))
+			require.NoError(t, err)
+			want := dialect == jsonschema.Draft202012
+			assert.Equal(t, want, s.Validate(map[string]any{"path": "0-1"}).IsValid())
+			assert.Equal(t, want, s.ValidateJSON([]byte(`{"path":"1+2/foo"}`)).IsValid())
+			assert.Equal(t, want, s.ValidateMap(map[string]any{"path": "0-1"}).IsValid())
+			assert.Equal(t, want, s.ValidateStruct(document{Path: "1+2/foo"}).IsValid())
+			assert.True(t, s.ValidateStruct(document{Path: "0#"}).IsValid())
+			assert.True(t, s.ValidateStruct(document{Path: "1/foo"}).IsValid())
+			assert.False(t, s.ValidateStruct(document{Path: "0+01"}).IsValid())
+		})
+	}
+
+	c := jsonschema.NewCompiler().SetDefaultDialect(jsonschema.Draft7).SetAssertFormat(true)
+	c.RegisterFormat(jsonschema.FormatRelativeJSONPointer, jsonschema.IsRelativeJSONPointer, "string")
+	s, err := c.Compile([]byte(doc))
+	require.NoError(t, err)
+	assert.True(t, s.ValidateStruct(document{Path: "0-1"}).IsValid(), "compiler override takes precedence")
+}
+
+func TestRelativeJSONPointerUsesResourceDialect(t *testing.T) {
+	c := jsonschema.NewCompiler().SetAssertFormat(true)
+	s, err := c.Compile([]byte(`{
+		"$schema":"http://json-schema.org/draft-07/schema#",
+		"properties":{
+			"legacy":{"format":"relative-json-pointer"},
+			"modern":{
+				"$id":"https://example.com/modern",
+				"$schema":"https://json-schema.org/draft/2020-12/schema",
+				"format":"relative-json-pointer"
+			}
+		}
+	}`))
+	require.NoError(t, err)
+	assert.True(t, s.ValidateJSON([]byte(`{"legacy":"0#","modern":"0-1"}`)).IsValid())
+	assert.False(t, s.ValidateJSON([]byte(`{"legacy":"0-1","modern":"0-1"}`)).IsValid())
+}
+
+func TestRelativeJSONPointerRegistryOverride(t *testing.T) {
+	const name = jsonschema.FormatRelativeJSONPointer
+	previous := jsonschema.Formats[name]
+	t.Cleanup(func() { jsonschema.Formats[name] = previous })
+	jsonschema.Formats[name] = func(v any) bool { return v == "custom" }
+
+	c := jsonschema.NewCompiler().SetDefaultDialect(jsonschema.Draft7).SetAssertFormat(true)
+	s, err := c.Compile([]byte(`{"format":"relative-json-pointer"}`))
+	require.NoError(t, err)
+	assert.True(t, s.Validate("custom").IsValid())
+	assert.False(t, s.Validate("0#").IsValid())
+}
+
 func TestFormatTimeForTestSuite(t *testing.T) {
 	testJSONSchemaTestSuiteWithFilePath(t, "../testdata/JSON-Schema-Test-Suite/tests/draft2020-12/optional/format/time.json")
 }
