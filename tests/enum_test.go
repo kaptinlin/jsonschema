@@ -3,9 +3,10 @@ package tests
 import (
 	"testing"
 
-	"github.com/kaptinlin/jsonschema"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/kaptinlin/jsonschema"
 )
 
 // TestEnumForTestSuite executes the enum validation tests for Schema Test Suite.
@@ -16,16 +17,26 @@ func TestEnumForTestSuite(t *testing.T) {
 // An empty enum is a valid schema that no instance matches, and it stays in
 // the schema when serialized.
 func TestEmptyEnumRejectsEveryInstance(t *testing.T) {
-	schema, err := jsonschema.NewCompiler().Compile([]byte(`{"enum": []}`))
+	compiled, err := jsonschema.NewCompiler().Compile([]byte(`{"enum": []}`))
 	require.NoError(t, err)
 
-	for _, instance := range []any{"foo", 42, nil, map[string]any{}, []any{}, false} {
-		assert.False(t, schema.Validate(instance).IsValid(), "instance %#v", instance)
+	for name, schema := range map[string]*jsonschema.Schema{
+		"compiled":    compiled,
+		"constructor": jsonschema.Enum(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, instance := range []any{"foo", 42, nil, map[string]any{}, []any{}, false} {
+				assert.False(t, schema.Validate(instance).IsValid(), "instance %#v", instance)
+			}
+			assert.False(t, schema.ValidateJSON([]byte(`{}`)).IsValid())
+			assert.False(t, schema.ValidateMap(map[string]any{}).IsValid())
+			assert.False(t, schema.ValidateStruct(struct{}{}).IsValid())
+
+			data, err := schema.MarshalJSON()
+			require.NoError(t, err)
+			assert.JSONEq(t, `{"enum": []}`, string(data))
+		})
 	}
-
-	data, err := schema.MarshalJSON()
-	require.NoError(t, err)
-	assert.JSONEq(t, `{"enum": []}`, string(data))
 }
 
 // func TestSchemaWithEnum(t *testing.T) {

@@ -108,8 +108,11 @@ func Const(value any) *Schema {
 	return schema
 }
 
-// Enum returns a schema with `enum` set to values.
+// Enum returns a schema with `enum` set to values. With no values, it rejects every instance.
 func Enum(values ...any) *Schema {
+	if values == nil {
+		values = []any{}
+	}
 	schema := &Schema{Enum: values}
 	schema.initializeSchema(nil, nil)
 	return schema
