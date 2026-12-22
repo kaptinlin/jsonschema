@@ -743,6 +743,17 @@ func (s *Schema) setFieldValue(fieldVal reflect.Value, value any) error {
 		return s.setPointerValue(fieldVal, valueVal, fieldType)
 	}
 
+	// A Go conversion involving a string skips base64, UnmarshalText and similar,
+	// and turns an integer into a character.
+	isString := valueVal.Kind() == reflect.String
+	intoString := fieldType.Kind() == reflect.String && valueVal.Kind() != reflect.Slice
+	if (isString || intoString) && fieldType != reflect.TypeFor[time.Time]() {
+		if err := s.setComplexValue(fieldVal, value); err != nil {
+			return fmt.Errorf("%w: %w", ErrTypeConversion, err)
+		}
+		return nil
+	}
+
 	// Type conversion for compatible types
 	if valueVal.Type().ConvertibleTo(fieldType) {
 		fieldVal.Set(valueVal.Convert(fieldType))
@@ -778,7 +789,9 @@ func (s *Schema) setNilValue(fieldVal reflect.Value) error {
 func (s *Schema) setPointerValue(fieldVal reflect.Value, valueVal reflect.Value, fieldType reflect.Type) error {
 	if valueVal.Type().ConvertibleTo(fieldType.Elem()) {
 		newVal := reflect.New(fieldType.Elem())
-		newVal.Elem().Set(valueVal.Convert(fieldType.Elem()))
+		if err := s.setFieldValue(newVal.Elem(), valueVal.Interface()); err != nil {
+			return err
+		}
 		fieldVal.Set(newVal)
 		return nil
 	}
