@@ -4,6 +4,7 @@ import (
 	stdjson "encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"reflect"
 	"strings"
@@ -1898,4 +1899,87 @@ func TestUnmarshalSliceOfArrays(t *testing.T) {
 	}
 	require.NoError(t, Object().Unmarshal(&dst, []byte(`{"points":[[1,2]]}`)))
 	assert.Equal(t, [][2]int{{1, 2}}, dst.Points)
+}
+
+type numberFields struct {
+	I8    int8          `json:"i8,omitempty"`
+	I8Ptr *int8         `json:"i8Ptr,omitempty"`
+	I8s   []int8        `json:"i8s,omitempty"`
+	I64   int64         `json:"i64,omitempty"`
+	U8    uint8         `json:"u8,omitempty"`
+	U64   uint64        `json:"u64,omitempty"`
+	F32   float32       `json:"f32,omitempty"`
+	F64   float64       `json:"f64,omitempty"`
+	Wait  time.Duration `json:"wait,omitzero"`
+}
+
+func TestUnmarshalNumbersThatFit(t *testing.T) {
+	tests := []struct {
+		name string
+		src  map[string]any
+		want numberFields
+	}{
+		{"int8 limits", map[string]any{"i8": -128, "i8Ptr": 127, "i8s": []any{uint(127), -128.0}}, numberFields{I8: -128, I8Ptr: new(int8(127)), I8s: []int8{127, -128}}},
+		{"int64 limits", map[string]any{"i64": -0x1p63, "u64": uint64(math.MaxUint64)}, numberFields{I64: math.MinInt64, U64: math.MaxUint64}},
+		{"uint from int and float", map[string]any{"u8": 255, "u64": 0x1p63}, numberFields{U8: 255, U64: 1 << 63}},
+		{"rounded float", map[string]any{"f32": 0.1, "f64": int64(1<<53 + 1)}, numberFields{F32: 0.1, F64: 1 << 53}},
+		{"duration", map[string]any{"wait": 5.0}, numberFields{Wait: 5}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var got numberFields
+			require.NoError(t, Object().Unmarshal(&got, tt.src))
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestUnmarshalNumbersThatDoNotFit(t *testing.T) {
+	tests := []struct {
+		name  string
+		field string
+		value any
+	}{
+		{"int overflow", "i8", 300},
+		{"int overflow behind pointer", "i8Ptr", 300},
+		{"int overflow in slice", "i8s", []any{1, 300}},
+		{"uint into int", "i64", uint64(math.MaxUint64)},
+		{"float into int", "i64", 0x1p63},
+		{"float32 into int", "i64", float32(0x1p63)},
+		{"NaN into int", "i64", math.NaN()},
+		{"infinity into uint", "u64", math.Inf(1)},
+		{"duration into int", "i8", 300 * time.Nanosecond},
+		{"fraction into int", "i64", 3.9},
+		{"negative int into uint", "u64", -1},
+		{"smallest int into uint", "u8", int64(math.MinInt64)},
+		{"int overflow of uint", "u8", 256},
+		{"uint overflow of int8", "i8", uint(128)},
+		{"uint overflow", "u8", uint(256)},
+		{"negative float into uint", "u64", -1.0},
+		{"float into uint", "u64", 0x1p64},
+		{"fraction into uint", "u8", 0.5},
+		{"float32 overflow", "f32", 1e300},
+		{"fraction into duration", "wait", 1.5},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var got numberFields
+			err := Object().Unmarshal(&got, map[string]any{tt.field: tt.value})
+			require.ErrorIs(t, err, ErrTypeConversion)
+			assert.Equal(t, numberFields{}, got)
+		})
+	}
+}
+
+func TestUnmarshalNumberOverflowWithCustomDecoder(t *testing.T) {
+	compiler := NewCompiler().WithDecoderJSON(stdjson.Unmarshal)
+	schema, err := compiler.Compile([]byte(`{}`))
+	require.NoError(t, err)
+
+	var got numberFields
+	require.ErrorIs(t, schema.Unmarshal(&got, []byte(`{"i8":300}`)), ErrTypeConversion)
+	require.NoError(t, schema.Unmarshal(&got, []byte(`{"i8":100}`)))
+	assert.Equal(t, int8(100), got.I8)
 }
