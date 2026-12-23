@@ -4,6 +4,7 @@ import (
 	stdjson "encoding/json"
 	"fmt"
 	"maps"
+	"math"
 	"reflect"
 	"time"
 )
@@ -748,6 +749,10 @@ func (s *Schema) setFieldValue(fieldVal reflect.Value, value any) error {
 	fromString := valueVal.Kind() == reflect.String
 	intoString := fieldType.Kind() == reflect.String && valueVal.Kind() != reflect.Slice
 	if !fromString && !intoString && valueVal.Type().ConvertibleTo(fieldType) {
+		// Convert would wrap or truncate a number the field cannot hold.
+		if !numberFits(valueVal, fieldType) {
+			return fmt.Errorf("%w: %v does not fit in %s", ErrTypeConversion, value, fieldType)
+		}
 		fieldVal.Set(valueVal.Convert(fieldType))
 		return nil
 	}
@@ -758,6 +763,38 @@ func (s *Schema) setFieldValue(fieldVal reflect.Value, value any) error {
 		return s.setSliceValue(fieldVal, items)
 	}
 	return s.decodeFieldValue(fieldVal, value)
+}
+
+// numberFits reports whether converting the number v to t keeps its value, apart
+// from floating-point rounding. It is true if v or t is not a number.
+func numberFits(v reflect.Value, t reflect.Type) bool {
+	switch t.Kind() {
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		switch {
+		case v.CanInt():
+			return !t.OverflowInt(v.Int())
+		case v.CanUint():
+			return v.Uint()>>(t.Bits()-1) == 0
+		case v.CanFloat():
+			f, limit := v.Float(), math.Ldexp(1, t.Bits()-1)
+			return f == math.Trunc(f) && -limit <= f && f < limit
+		}
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+		switch {
+		case v.CanInt():
+			return v.Int()>>t.Bits() == 0 // -1 if v is negative
+		case v.CanUint():
+			return !t.OverflowUint(v.Uint())
+		case v.CanFloat():
+			f := v.Float()
+			return f == math.Trunc(f) && 0 <= f && f < math.Ldexp(1, t.Bits())
+		}
+	case reflect.Float32, reflect.Float64:
+		return !v.CanFloat() || !t.OverflowFloat(v.Float())
+	default:
+		// Not a number.
+	}
+	return true
 }
 
 // setNilValue handles nil value assignment
