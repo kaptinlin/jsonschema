@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/kaptinlin/jsonpointer"
 )
 
 // evaluateProperties checks if the properties in the data object conform to the schemas specified in the schema's properties attribute.
@@ -39,9 +41,10 @@ func evaluateProperties(
 		}
 
 		if result != nil {
-			result.SetEvaluationPath(fmt.Sprintf("/properties/%s", propName)).
-				SetSchemaLocation(schema.SchemaLocation(fmt.Sprintf("/properties/%s", propName))).
-				SetInstanceLocation(fmt.Sprintf("/%s", propName))
+			token := jsonpointer.EscapeToken(propName)
+			result.SetEvaluationPath(fmt.Sprintf("/properties/%s", token)).
+				SetSchemaLocation(schema.SchemaLocation(fmt.Sprintf("/properties/%s", token))).
+				SetInstanceLocation(fmt.Sprintf("/%s", token))
 
 			results = append(results, result)
 
