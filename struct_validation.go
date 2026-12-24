@@ -34,6 +34,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/kaptinlin/jsonpointer"
 )
 
 // FieldCache stores parsed field information for a struct type
@@ -490,9 +492,10 @@ func evaluatePatternPropertiesStruct(schema *Schema, structValue reflect.Value, 
 				evaluatedProps[jsonName] = true
 				result, _, _ := patternSchema.evaluate(extractValue(fieldValue), dynamicScope)
 				if result != nil {
-					result.SetEvaluationPath(fmt.Sprintf("/patternProperties/%s", jsonName)).
-						SetSchemaLocation(schema.SchemaLocation(fmt.Sprintf("/patternProperties/%s", jsonName))).
-						SetInstanceLocation(fmt.Sprintf("/%s", jsonName))
+					token := jsonpointer.EscapeToken(jsonName)
+					result.SetEvaluationPath(fmt.Sprintf("/patternProperties/%s", token)).
+						SetSchemaLocation(schema.SchemaLocation(fmt.Sprintf("/patternProperties/%s", token))).
+						SetInstanceLocation(fmt.Sprintf("/%s", token))
 					results = append(results, result)
 					if !result.IsValid() {
 						invalidProperties = append(invalidProperties, jsonName)
@@ -528,9 +531,10 @@ func evaluateAdditionalPropertiesStruct(schema *Schema, structValue reflect.Valu
 		value := extractValue(fieldValue)
 		result, _, _ := schema.AdditionalProperties.evaluate(value, dynamicScope)
 		if result != nil {
-			result.SetEvaluationPath(fmt.Sprintf("/additionalProperties/%s", jsonName)).
-				SetSchemaLocation(schema.SchemaLocation(fmt.Sprintf("/additionalProperties/%s", jsonName))).
-				SetInstanceLocation(fmt.Sprintf("/%s", jsonName))
+			token := jsonpointer.EscapeToken(jsonName)
+			result.SetEvaluationPath(fmt.Sprintf("/additionalProperties/%s", token)).
+				SetSchemaLocation(schema.SchemaLocation(fmt.Sprintf("/additionalProperties/%s", token))).
+				SetInstanceLocation(fmt.Sprintf("/%s", token))
 			results = append(results, result)
 			if !result.IsValid() {
 				invalidProperties = append(invalidProperties, jsonName)
@@ -569,9 +573,10 @@ func evaluatePropertyNamesStruct(schema *Schema, structValue reflect.Value, fiel
 
 		result, _, _ := schema.PropertyNames.evaluate(jsonName, dynamicScope)
 		if result != nil {
-			result.SetEvaluationPath(fmt.Sprintf("/propertyNames/%s", jsonName)).
-				SetSchemaLocation(schema.SchemaLocation(fmt.Sprintf("/propertyNames/%s", jsonName))).
-				SetInstanceLocation(fmt.Sprintf("/%s", jsonName))
+			token := jsonpointer.EscapeToken(jsonName)
+			result.SetEvaluationPath(fmt.Sprintf("/propertyNames/%s", token)).
+				SetSchemaLocation(schema.SchemaLocation(fmt.Sprintf("/propertyNames/%s", token))).
+				SetInstanceLocation(fmt.Sprintf("/%s", token))
 			results = append(results, result)
 			if !result.IsValid() {
 				invalidProperties = append(invalidProperties, jsonName)

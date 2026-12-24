@@ -4,6 +4,7 @@ import (
 	stdjson "encoding/json"
 	"math"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 
@@ -1619,6 +1620,128 @@ func TestObjectValidationHelpers(t *testing.T) {
 				}
 				assert.True(t, found, "missing detail %s -> %s", evaluationPath, instanceLocation)
 			}
+		})
+	}
+}
+
+func TestObjectValidationEscapesPropertyNamesInPointers(t *testing.T) {
+	tests := []struct {
+		name         string
+		schemaJSON   string
+		instance     map[string]any
+		wantDetails  map[string]string
+		wantLocation string
+	}{
+		{
+			name:         "properties",
+			schemaJSON:   `{"type":"object","properties":{"a/b~c":{"type":"integer"}}}`,
+			instance:     map[string]any{"a/b~c": "x"},
+			wantDetails:  map[string]string{"/properties/a~1b~0c": "/a~1b~0c"},
+			wantLocation: "#/properties/a~1b~0c",
+		},
+		{
+			name:         "pattern properties",
+			schemaJSON:   `{"type":"object","patternProperties":{"^a":{"type":"integer"}}}`,
+			instance:     map[string]any{"a/b~c": "x"},
+			wantDetails:  map[string]string{"/patternProperties/a~1b~0c": "/a~1b~0c"},
+			wantLocation: "#/patternProperties/a~1b~0c",
+		},
+		{
+			name:         "additional properties",
+			schemaJSON:   `{"type":"object","additionalProperties":{"type":"integer"}}`,
+			instance:     map[string]any{"a/b~c": "x"},
+			wantDetails:  map[string]string{"/additionalProperties/a~1b~0c": "/a~1b~0c"},
+			wantLocation: "#/additionalProperties/a~1b~0c",
+		},
+		{
+			name:         "property names",
+			schemaJSON:   `{"type":"object","propertyNames":{"maxLength":1}}`,
+			instance:     map[string]any{"a/b~c": 1},
+			wantDetails:  map[string]string{"/propertyNames/a~1b~0c": "/a~1b~0c"},
+			wantLocation: "#/propertyNames/a~1b~0c",
+		},
+		{
+			name:         "dependent schemas",
+			schemaJSON:   `{"type":"object","dependentSchemas":{"a/b~c":{"required":["d"]}}}`,
+			instance:     map[string]any{"a/b~c": 1},
+			wantDetails:  map[string]string{"/dependentSchemas/a~1b~0c": "/a~1b~0c"},
+			wantLocation: "#/dependentSchemas/a~1b~0c",
+		},
+		{
+			name:        "unevaluated properties",
+			schemaJSON:  `{"type":"object","unevaluatedProperties":false}`,
+			instance:    map[string]any{"a/b~c": 1},
+			wantDetails: map[string]string{"/unevaluatedProperties": "/a~1b~0c"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			schema, err := NewCompiler().Compile([]byte(tt.schemaJSON))
+			require.NoError(t, err)
+
+			result := schema.ValidateMap(tt.instance)
+			require.False(t, result.IsValid())
+			for evaluationPath, instanceLocation := range tt.wantDetails {
+				var found *EvaluationResult
+				for _, detail := range result.Details {
+					if detail.EvaluationPath == evaluationPath && detail.InstanceLocation == instanceLocation {
+						found = detail
+						break
+					}
+				}
+				require.NotNil(t, found, "missing detail %s -> %s in %v", evaluationPath, instanceLocation, result.ToList())
+				if tt.wantLocation != "" {
+					assert.True(t, strings.HasSuffix(found.SchemaLocation, tt.wantLocation),
+						"schema location %q does not end with %q", found.SchemaLocation, tt.wantLocation)
+				}
+			}
+		})
+	}
+}
+
+func TestStructValidationEscapesPropertyNamesInPointers(t *testing.T) {
+	type record struct {
+		Value string `json:"a/b~c"`
+	}
+
+	tests := []struct {
+		name           string
+		schemaJSON     string
+		evaluationPath string
+	}{
+		{
+			name:           "pattern properties",
+			schemaJSON:     `{"type":"object","patternProperties":{"^a":{"type":"integer"}}}`,
+			evaluationPath: "/patternProperties/a~1b~0c",
+		},
+		{
+			name:           "additional properties",
+			schemaJSON:     `{"type":"object","additionalProperties":{"type":"integer"}}`,
+			evaluationPath: "/additionalProperties/a~1b~0c",
+		},
+		{
+			name:           "property names",
+			schemaJSON:     `{"type":"object","propertyNames":{"maxLength":1}}`,
+			evaluationPath: "/propertyNames/a~1b~0c",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			schema, err := NewCompiler().Compile([]byte(tt.schemaJSON))
+			require.NoError(t, err)
+
+			result := schema.ValidateStruct(record{Value: "x"})
+			require.False(t, result.IsValid())
+			found := false
+			for _, detail := range result.Details {
+				if detail.EvaluationPath == tt.evaluationPath && detail.InstanceLocation == "/a~1b~0c" {
+					found = true
+					break
+				}
+			}
+			assert.True(t, found, "missing detail %s -> /a~1b~0c in %v", tt.evaluationPath, result.ToList())
 		})
 	}
 }
