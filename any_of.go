@@ -29,7 +29,6 @@ func evaluateAnyOf(
 			continue
 		}
 
-		skipEval := subSchema.Boolean != nil && *subSchema.Boolean
 		result, schemaEvaluatedProps, schemaEvaluatedItems := subSchema.evaluate(data, dynamicScope)
 
 		if result != nil {
@@ -39,10 +38,8 @@ func evaluateAnyOf(
 
 			if result.IsValid() {
 				valid = true
-				if !skipEval {
-					mergeStringMaps(evaluatedProps, schemaEvaluatedProps)
-					mergeIntMaps(evaluatedItems, schemaEvaluatedItems)
-				}
+				mergeStringMaps(evaluatedProps, schemaEvaluatedProps)
+				mergeIntMaps(evaluatedItems, schemaEvaluatedItems)
 			}
 		}
 	}
