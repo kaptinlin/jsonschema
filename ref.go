@@ -28,9 +28,7 @@ func (s *Schema) resolveRefUsing(ref string, lookup func(string) (*Schema, error
 	}
 
 	// Resolve the full URL if ref is a relative URL
-	if !isAbsoluteURI(ref) && s.baseURI != "" {
-		ref = resolveRelativeURI(s.baseURI, ref)
-	}
+	ref = resolveRelativeURI(s.baseURI, ref)
 
 	// Handle full URL references
 	return s.resolveRefWithLookup(ref, lookup)

@@ -78,6 +78,10 @@ func TestResolveRelativeURI(t *testing.T) {
 		{"http://example.com/base/", "invalid-url", "http://example.com/base/invalid-url"},
 		{"http://example.com/base/", "relative", "http://example.com/base/relative"},
 		{"http://example.com/base/", "anotherRelative", "http://example.com/base/anotherRelative"},
+		{"file:///base/", "../other.json", "file:///other.json"},
+		{"file:/base/", "other.json", "file:/base/other.json"},
+		{"file:///base/", "file:///base/a b.json", "file:///base/a b.json"},
+		{"urn:example:base", "other.json", "other.json"},
 	}
 
 	for _, test := range tests {
@@ -102,6 +106,9 @@ func TestGetBaseURI(t *testing.T) {
 		{"https://example.com/dir/schema.json", "https://example.com/dir/"},
 		{"https://example.com/dir/", "https://example.com/dir/"},
 		{"https://example.com/dir/anotherdir/schema.json", "https://example.com/dir/anotherdir/"},
+		{"file:///dir/schema.json", "file:///dir/"},
+		{"file:/dir/schema.json", "file:/dir/"},
+		{"urn:example:schema", ""},
 	}
 
 	for _, test := range tests {
