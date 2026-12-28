@@ -153,6 +153,15 @@ func TestOmitZeroOneOfScenario(t *testing.T) {
 	})
 }
 
+func TestOmitZeroNilPointerWithIsZero(t *testing.T) {
+	type event struct {
+		When *time.Time `json:"when,omitzero"`
+	}
+	schema := compileTestSchema(t, `{"unevaluatedProperties":false}`)
+	require.True(t, schema.ValidateStruct(event{}).IsValid())
+	require.False(t, schema.ValidateStruct(event{When: new(time.Unix(1, 0))}).IsValid())
+}
+
 func TestOmitZeroCustomIsZero(t *testing.T) {
 	t.Run("custom IsZero method respected", func(t *testing.T) {
 		task := Task{

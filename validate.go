@@ -126,8 +126,9 @@ func (s *Schema) evaluate(instance any, dynamicScope *DynamicScope) (*Evaluation
 	evaluatedItems := make(map[int]bool)
 
 	if s.Boolean != nil {
-		if err := s.evaluateBoolean(); err != nil {
-			result.AddError(err)
+		// Like an empty schema, true produces no property or item annotations.
+		if !*s.Boolean {
+			result.AddError(NewEvaluationError("schema", "false_schema_mismatch", "No values are allowed because the schema is set to 'false'"))
 		}
 		return result, evaluatedProps, evaluatedItems
 	}
@@ -352,14 +353,17 @@ func (s *Schema) processTypeSpecificValidation(instance any, dynamicScope *Dynam
 		s.addResultsAndErrors(result, results, errors)
 	}
 
-	// Dependent schemas
-	if s.DependentSchemas != nil {
-		results, err := evaluateDependentSchemas(s, instance, evaluatedProps, evaluatedItems, dynamicScope)
-		s.addResultsAndError(result, results, err)
+	if len(s.DependentSchemas) > 0 || s.UnevaluatedProperties != nil {
+		object := s.objectMembers(instance, evaluatedProps)
+		if len(s.DependentSchemas) > 0 {
+			results, err := evaluateDependentSchemas(s, instance, object, evaluatedProps, evaluatedItems, dynamicScope)
+			s.addResultsAndError(result, results, err)
+		}
+		if s.UnevaluatedProperties != nil {
+			results, err := evaluateUnevaluatedProperties(s, object, evaluatedProps, evaluatedItems, dynamicScope)
+			s.addResultsAndError(result, results, err)
+		}
 	}
-
-	// Unevaluated properties and items
-	s.processUnevaluatedValidation(instance, dynamicScope, result, evaluatedProps, evaluatedItems)
 }
 
 // processContentValidation handles content encoding/media type/schema
@@ -375,24 +379,11 @@ func (s *Schema) processContentValidation(instance any, dynamicScope *DynamicSco
 	}
 }
 
-// processUnevaluatedValidation handles unevaluated properties and items
-func (s *Schema) processUnevaluatedValidation(instance any, dynamicScope *DynamicScope, result *EvaluationResult, evaluatedProps map[string]bool, evaluatedItems map[int]bool) {
-	if s.UnevaluatedProperties != nil {
-		results, err := evaluateUnevaluatedProperties(s, instance, evaluatedProps, evaluatedItems, dynamicScope)
-		s.addResultsAndError(result, results, err)
-	}
-
-	if s.UnevaluatedItems != nil {
-		results, err := evaluateUnevaluatedItems(s, instance, evaluatedProps, evaluatedItems, dynamicScope)
-		s.addResultsAndError(result, results, err)
-	}
-}
-
 // Helper methods for checking if schema has specific validation types.
 func (s *Schema) hasArrayValidation() bool {
 	return len(s.PrefixItems) > 0 || s.Items != nil || s.Contains != nil ||
 		s.MaxContains != nil || s.MinContains != nil || s.MaxItems != nil ||
-		s.MinItems != nil || s.UniqueItems != nil
+		s.MinItems != nil || s.UniqueItems != nil || s.UnevaluatedItems != nil
 }
 
 func (s *Schema) hasNumericValidation() bool {
@@ -432,16 +423,6 @@ func (s *Schema) addErrors(result *EvaluationResult, errors []*EvaluationError) 
 	}
 }
 
-// evaluateBoolean evaluates a boolean schema. A true schema is equivalent to {}, so it
-// produces no annotations and marks no properties or items as evaluated.
-func (s *Schema) evaluateBoolean() *EvaluationError {
-	if s.Boolean == nil || *s.Boolean {
-		return nil
-	}
-
-	return NewEvaluationError("schema", "false_schema_mismatch", "No values are allowed because the schema is set to 'false'")
-}
-
 // convertStringMap converts a typed map[string]V to map[string]any.
 func convertStringMap[V any](m map[string]V) map[string]any {
 	converted := make(map[string]any, len(m))
@@ -469,20 +450,14 @@ func evaluateObject(schema *Schema, data any, evaluatedProps map[string]bool, ev
 		return evaluateObjectMap(schema, convertStringMap(obj), evaluatedProps, evaluatedItems, dynamicScope)
 	}
 
-	rv := reflect.ValueOf(data)
-	for rv.Kind() == reflect.Pointer {
-		if rv.IsNil() {
-			return nil, nil
-		}
-		rv = rv.Elem()
-	}
+	rv, _ := indirectJSONValue(reflect.ValueOf(data))
 
 	switch rv.Kind() {
 	case reflect.Struct:
 		return evaluateObjectStruct(schema, rv, evaluatedProps, evaluatedItems, dynamicScope)
 	case reflect.Map:
 		if rv.Type().Key().Kind() == reflect.String {
-			return evaluateObjectReflectMap(schema, rv, evaluatedProps, evaluatedItems, dynamicScope)
+			return evaluateObjectMap(schema, schema.objectMembers(data, evaluatedProps), evaluatedProps, evaluatedItems, dynamicScope)
 		}
 	default:
 	}
@@ -644,7 +619,14 @@ func evaluateString(schema *Schema, data any) []*EvaluationError {
 func evaluateArray(schema *Schema, data any, evaluatedProps map[string]bool, evaluatedItems map[int]bool, dynamicScope *DynamicScope) ([]*EvaluationResult, []*EvaluationError) {
 	items, ok := data.([]any)
 	if !ok {
-		return nil, nil
+		rv, _ := indirectJSONValue(reflect.ValueOf(data))
+		if !isArrayKind(rv.Kind()) {
+			return nil, nil
+		}
+		items = make([]any, rv.Len())
+		for i := range items {
+			items[i] = extractValue(rv.Index(i))
+		}
 	}
 
 	var results []*EvaluationResult
@@ -655,6 +637,7 @@ func evaluateArray(schema *Schema, data any, evaluatedProps map[string]bool, eva
 		evaluatePrefixItems,
 		evaluateItems,
 		evaluateContains,
+		evaluateUnevaluatedItems,
 	}
 
 	for _, validate := range arrayValidations {
@@ -833,13 +816,7 @@ func (s *Schema) processObjectValidationWithoutRefs(instance any, result *Evalua
 	}
 
 	// For struct types, validate basic constraints
-	rv := reflect.ValueOf(instance)
-	for rv.Kind() == reflect.Pointer {
-		if rv.IsNil() {
-			return
-		}
-		rv = rv.Elem()
-	}
+	rv, _ := indirectJSONValue(reflect.ValueOf(instance))
 
 	if rv.Kind() != reflect.Struct {
 		return

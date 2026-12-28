@@ -65,10 +65,8 @@ func evaluatePatternProperties(
 
 				result, _, _ := patternSchema.evaluate(propValue, dynamicScope)
 				if result != nil {
-					token := jsonpointer.EscapeToken(propName)
-					result.SetEvaluationPath(fmt.Sprintf("/patternProperties/%s", token)).
-						SetSchemaLocation(schema.SchemaLocation(fmt.Sprintf("/patternProperties/%s", token))).
-						SetInstanceLocation(fmt.Sprintf("/%s", token))
+					result.setPropertyPaths("/patternProperties", propName)
+					result.SetSchemaLocation(schema.SchemaLocation("/patternProperties/" + jsonpointer.EscapeToken(patternKey)))
 
 					results = append(results, result)
 

@@ -1,5 +1,7 @@
 package jsonschema
 
+import "github.com/kaptinlin/jsonpointer"
+
 // Translator renders a localized message for an evaluation error code.
 // Implementations return ok=false when no translation exists; callers fall
 // back to the built-in English message.
@@ -86,6 +88,12 @@ func NewEvaluationResult(schema *Schema) *EvaluationResult {
 	e.CollectAnnotations()
 
 	return e
+}
+
+// A property name is a single JSON Pointer token, even when it contains '/'.
+func (e *EvaluationResult) setPropertyPaths(keyword, name string) {
+	e.EvaluationPath = keyword + "/" + jsonpointer.EscapeToken(name)
+	e.InstanceLocation = e.EvaluationPath[len(keyword):]
 }
 
 // SetEvaluationPath sets the evaluation path for this result

@@ -64,14 +64,12 @@ func getDataType(v any) string {
 
 // getDataTypeReflect uses reflection to determine the JSON schema type for complex Go types.
 func getDataTypeReflect(v any) string {
-	rv := reflect.ValueOf(v)
-
-	// Handle pointers by dereferencing them
-	for rv.Kind() == reflect.Pointer {
-		if rv.IsNil() {
-			return "null"
-		}
-		rv = rv.Elem()
+	rv, ok := indirectJSONValue(reflect.ValueOf(v))
+	if !ok {
+		return "unknown"
+	}
+	if !rv.IsValid() {
+		return "null"
 	}
 	if number, ok := numberRat(rv.Interface()); ok {
 		if number == nil {
@@ -84,8 +82,6 @@ func getDataTypeReflect(v any) string {
 	}
 
 	switch rv.Kind() {
-	case reflect.Invalid:
-		return "null"
 	case reflect.Bool:
 		return "boolean"
 	case reflect.String:
@@ -100,11 +96,6 @@ func getDataTypeReflect(v any) string {
 		return "unknown"
 	case reflect.Struct:
 		return "object"
-	case reflect.Interface:
-		if rv.IsNil() {
-			return "null"
-		}
-		return getDataType(rv.Interface())
 	case reflect.Uintptr, reflect.Complex64, reflect.Complex128, reflect.Chan, reflect.Func, reflect.Pointer, reflect.UnsafePointer:
 		return "unknown"
 	default:

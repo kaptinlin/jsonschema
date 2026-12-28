@@ -20,15 +20,9 @@ import (
 //
 // Reference: https://json-schema.org/draft/2020-12/json-schema-core#name-unevaluateditems
 func evaluateUnevaluatedItems(
-	schema *Schema, data any, _ map[string]bool,
+	schema *Schema, items []any, _ map[string]bool,
 	evaluatedItems map[int]bool, dynamicScope *DynamicScope,
 ) ([]*EvaluationResult, *EvaluationError) {
-	items, ok := data.([]any)
-	if !ok {
-		return nil, nil // If data is not an array, then skip the array-specific validations.
-	}
-
-	// If UnevaluatedItems is not set, all items are considered evaluated
 	if schema.UnevaluatedItems == nil {
 		return nil, nil
 	}

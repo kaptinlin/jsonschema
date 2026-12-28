@@ -28,7 +28,6 @@ package jsonschema
 // - `omitzero` provides strict zero-value checking
 
 import (
-	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -187,6 +186,10 @@ func isZeroValue(rv reflect.Value) bool {
 	// Check if the value has an IsZero method (like time.Time, custom types)
 	if rv.CanInterface() {
 		if zeroChecker, ok := rv.Interface().(interface{ IsZero() bool }); ok {
+			// A nil pointer may inherit IsZero from its value type.
+			if v := reflect.ValueOf(zeroChecker); v.Kind() == reflect.Pointer && v.IsNil() {
+				return true
+			}
 			return zeroChecker.IsZero()
 		}
 	}
@@ -256,64 +259,58 @@ func isMissingValue(rv reflect.Value) bool {
 	}
 }
 
-// extractValue safely gets the any value from a reflect.Value
+// extractValue converts one Go value without walking nested containers.
 func extractValue(rv reflect.Value) any {
-	// Handle pointers by dereferencing them first
-	for rv.Kind() == reflect.Pointer {
-		if rv.IsNil() {
-			return nil
-		}
-		rv = rv.Elem()
-	}
-
-	// Special handling for time.Time - convert to string for JSON schema validation
-	if rv.Type() == reflect.TypeFor[time.Time]() {
-		t, ok := rv.Interface().(time.Time)
+	if rv.Kind() == reflect.Pointer {
+		value, ok := indirectJSONValue(rv)
 		if !ok {
-			return nil
+			// Keep cycles unsupported by JSON equality, distinct from null.
+			return rv.Interface()
 		}
-		return t.Format(time.RFC3339)
+		rv = value
 	}
-
-	// Convert slices and arrays to []any for proper array validation
-	if rv.Kind() == reflect.Slice {
-		if rv.IsNil() {
-			return nil
-		}
-		return convertSliceToAny(rv)
+	if !rv.IsValid() || !rv.CanInterface() || (rv.Kind() == reflect.Slice && rv.IsNil()) {
+		return nil
 	}
-	if rv.Kind() == reflect.Array {
-		return convertSliceToAny(rv)
+	value := rv.Interface()
+	if rv.Kind() == reflect.Interface {
+		return value
 	}
-
-	if rv.CanInterface() {
-		return rv.Interface()
+	switch v := value.(type) {
+	case time.Time:
+		return v.Format(time.RFC3339)
+	case []byte:
+		// Nested bytes are array elements, not a document for preprocessByteInput.
+		type byteArray []byte
+		return byteArray(v)
 	}
-
-	return nil
+	return value
 }
 
-// convertSliceToAny converts a reflect.Value slice/array to []any
-func convertSliceToAny(rv reflect.Value) []any {
-	length := rv.Len()
-	result := make([]any, length)
-	for i := range length {
-		elem := rv.Index(i)
-		// Recursively extract values to handle nested pointers and special types
-		result[i] = extractValue(elem)
+// Struct fields need converted array elements even for whole-value comparisons
+// such as const and enum. Preserve shared and cyclic references within a field.
+func extractFieldValue(rv reflect.Value, converted map[jsonVisit][]any) any {
+	value := extractValue(rv)
+	array := reflect.ValueOf(value)
+	if rv.Kind() == reflect.Interface || !isArrayKind(array.Kind()) {
+		return value
 	}
-	return result
-}
-
-// appendValidationResult appends a validation result and tracks invalid properties
-func appendValidationResult(results *[]*EvaluationResult, invalidProps *[]string, propName string, result *EvaluationResult) {
-	if result == nil {
-		return
+	// The original pointer identifies a fixed array reached through a cycle.
+	visit, tracked := referenceJSONVisit(rv)
+	if items, ok := converted[visit]; ok {
+		return items
 	}
-	*results = append(*results, result)
-	if !result.IsValid() {
-		*invalidProps = append(*invalidProps, propName)
+	items := make([]any, array.Len())
+	if converted == nil {
+		converted = make(map[jsonVisit][]any)
 	}
+	if tracked {
+		converted[visit] = items
+	}
+	for i := range items {
+		items[i] = extractFieldValue(array.Index(i), converted)
+	}
+	return items
 }
 
 // evaluateObjectStruct handles validation for Go structs
@@ -363,21 +360,46 @@ func evaluateObjectStruct(schema *Schema, structValue reflect.Value, evaluatedPr
 	return results, errors
 }
 
-// evaluateObjectReflectMap handles validation for reflect map types
-func evaluateObjectReflectMap(schema *Schema, mapValue reflect.Value, evaluatedProps map[string]bool, evaluatedItems map[int]bool, dynamicScope *DynamicScope) ([]*EvaluationResult, []*EvaluationError) {
-	// Convert reflect map to map[string]any and use existing logic
-	object := make(map[string]any, mapValue.Len())
-
-	for _, key := range mapValue.MapKeys() {
-		if key.Kind() == reflect.String {
-			value := mapValue.MapIndex(key)
-			if value.CanInterface() {
-				object[key.String()] = value.Interface()
+// objectMembers exposes the same visible fields to dependentSchemas and
+// unevaluatedProperties that ordinary object validation sees.
+func (s *Schema) objectMembers(instance any, evaluated map[string]bool) map[string]any {
+	if object, ok := instance.(map[string]any); ok {
+		return object
+	}
+	rv, _ := indirectJSONValue(reflect.ValueOf(instance))
+	if rv.Kind() == reflect.Struct {
+		fields := getFieldCache(rv.Type())
+		object := make(map[string]any, len(fields))
+		for name, field := range fields {
+			unevaluated := s.UnevaluatedProperties != nil && !evaluated[name]
+			if !unevaluated && s.DependentSchemas[name] == nil {
+				continue
+			}
+			value := fieldByIndex(rv, field.index)
+			if shouldOmitField(field, value) {
+				continue
+			}
+			if unevaluated && s.UnevaluatedProperties.Boolean == nil {
+				object[name] = extractFieldValue(value, nil)
+			} else {
+				object[name] = nil // Only field presence matters.
 			}
 		}
+		return object
 	}
-
-	return evaluateObjectMap(schema, object, evaluatedProps, evaluatedItems, dynamicScope)
+	if rv.Kind() == reflect.Map && rv.Type().Key().Kind() == reflect.String {
+		object := make(map[string]any, rv.Len())
+		for it := rv.MapRange(); it.Next(); {
+			value := it.Value()
+			if value.Kind() == reflect.Pointer {
+				object[it.Key().String()] = extractValue(value)
+			} else {
+				object[it.Key().String()] = value.Interface()
+			}
+		}
+		return object
+	}
+	return nil
 }
 
 // evaluatePropertiesStruct validates struct properties against schema properties
@@ -389,26 +411,24 @@ func evaluatePropertiesStruct(schema *Schema, structValue reflect.Value, fieldCa
 	for propName, propSchema := range *schema.Properties {
 		evaluatedProps[propName] = true
 
-		fieldInfo, exists := fieldCache[propName]
-		if !exists {
-			// Field doesn't exist in struct, only validate as nil if required and no default
-			if slices.Contains(schema.Required, propName) && (propSchema == nil || propSchema.Default == nil) {
-				result, _, _ := propSchema.evaluate(nil, dynamicScope)
-				appendValidationResult(&results, &invalidProperties, propName, result)
+		var value any
+		if fieldInfo, exists := fieldCache[propName]; exists {
+			fieldValue := fieldByIndex(structValue, fieldInfo.index)
+			if shouldOmitField(fieldInfo, fieldValue) {
+				continue
 			}
+			value = extractFieldValue(fieldValue, nil)
+		} else if !slices.Contains(schema.Required, propName) || propSchema.Default != nil {
 			continue
 		}
 
-		fieldValue := fieldByIndex(structValue, fieldInfo.index)
-		if shouldOmitField(fieldInfo, fieldValue) {
-			continue
+		result, _, _ := propSchema.evaluate(value, dynamicScope)
+		result.setPropertyPaths("/properties", propName)
+		result.SetSchemaLocation(schema.SchemaLocation(result.EvaluationPath))
+		results = append(results, result)
+		if !result.IsValid() {
+			invalidProperties = append(invalidProperties, propName)
 		}
-
-		// Get the interface value for validation
-		valueToValidate := extractValue(fieldValue)
-
-		result, _, _ := propSchema.evaluate(valueToValidate, dynamicScope)
-		appendValidationResult(&results, &invalidProperties, propName, result)
 	}
 
 	if len(invalidProperties) > 0 {
@@ -490,12 +510,10 @@ func evaluatePatternPropertiesStruct(schema *Schema, structValue reflect.Value, 
 			}
 			if re.MatchString(jsonName) {
 				evaluatedProps[jsonName] = true
-				result, _, _ := patternSchema.evaluate(extractValue(fieldValue), dynamicScope)
+				result, _, _ := patternSchema.evaluate(extractFieldValue(fieldValue, nil), dynamicScope)
 				if result != nil {
-					token := jsonpointer.EscapeToken(jsonName)
-					result.SetEvaluationPath(fmt.Sprintf("/patternProperties/%s", token)).
-						SetSchemaLocation(schema.SchemaLocation(fmt.Sprintf("/patternProperties/%s", token))).
-						SetInstanceLocation(fmt.Sprintf("/%s", token))
+					result.setPropertyPaths("/patternProperties", jsonName)
+					result.SetSchemaLocation(schema.SchemaLocation("/patternProperties/" + jsonpointer.EscapeToken(pattern)))
 					results = append(results, result)
 					if !result.IsValid() {
 						invalidProperties = append(invalidProperties, jsonName)
@@ -528,13 +546,11 @@ func evaluateAdditionalPropertiesStruct(schema *Schema, structValue reflect.Valu
 			continue
 		}
 
-		value := extractValue(fieldValue)
+		value := extractFieldValue(fieldValue, nil)
 		result, _, _ := schema.AdditionalProperties.evaluate(value, dynamicScope)
 		if result != nil {
-			token := jsonpointer.EscapeToken(jsonName)
-			result.SetEvaluationPath(fmt.Sprintf("/additionalProperties/%s", token)).
-				SetSchemaLocation(schema.SchemaLocation(fmt.Sprintf("/additionalProperties/%s", token))).
-				SetInstanceLocation(fmt.Sprintf("/%s", token))
+			result.setPropertyPaths("/additionalProperties", jsonName)
+			result.SetSchemaLocation(schema.SchemaLocation("/additionalProperties"))
 			results = append(results, result)
 			if !result.IsValid() {
 				invalidProperties = append(invalidProperties, jsonName)
@@ -573,10 +589,8 @@ func evaluatePropertyNamesStruct(schema *Schema, structValue reflect.Value, fiel
 
 		result, _, _ := schema.PropertyNames.evaluate(jsonName, dynamicScope)
 		if result != nil {
-			token := jsonpointer.EscapeToken(jsonName)
-			result.SetEvaluationPath(fmt.Sprintf("/propertyNames/%s", token)).
-				SetSchemaLocation(schema.SchemaLocation(fmt.Sprintf("/propertyNames/%s", token))).
-				SetInstanceLocation(fmt.Sprintf("/%s", token))
+			result.setPropertyPaths("/propertyNames", jsonName)
+			result.SetSchemaLocation(schema.SchemaLocation("/propertyNames"))
 			results = append(results, result)
 			if !result.IsValid() {
 				invalidProperties = append(invalidProperties, jsonName)

@@ -3,8 +3,6 @@ package jsonschema
 import (
 	"fmt"
 	"strings"
-
-	"github.com/kaptinlin/jsonpointer"
 )
 
 // evaluatePropertyNames checks if every property name in the object conforms to the schema specified by the propertyNames attribute.
@@ -31,10 +29,8 @@ func evaluatePropertyNames(schema *Schema, object map[string]any, _ map[string]b
 		result, _, _ := schema.PropertyNames.evaluate(propName, dynamicScope)
 
 		if result != nil {
-			token := jsonpointer.EscapeToken(propName)
-			result.SetEvaluationPath(fmt.Sprintf("/propertyNames/%s", token)).
-				SetSchemaLocation(schema.SchemaLocation(fmt.Sprintf("/propertyNames/%s", token))).
-				SetInstanceLocation(fmt.Sprintf("/%s", token))
+			result.setPropertyPaths("/propertyNames", propName)
+			result.SetSchemaLocation(schema.SchemaLocation("/propertyNames"))
 		}
 
 		results = append(results, result)

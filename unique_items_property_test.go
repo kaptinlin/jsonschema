@@ -74,6 +74,31 @@ func TestJSONEqualityRejectsCycles(t *testing.T) {
 		var cyclicInterface any
 		cyclicInterface = &cyclicInterface
 
+		type pointer *pointer
+		var p pointer
+		p = &p
+		reject := compileTestSchema(t, `{"unevaluatedProperties":false}`)
+		if reject.Validate(map[string]pointer{"x": p}).IsValid() {
+			t.Fatal("unexpected property with a cyclic pointer was accepted")
+		}
+
+		type nested []nested
+		cycle := make(nested, 1)
+		cycle[0] = cycle
+		type recursive [1]*recursive
+		var array recursive
+		array[0] = &array
+		for _, rule := range []string{
+			`{"properties":{"X":{"const":[[]]}}}`,
+			`{"unevaluatedProperties":{"const":[[]]}}`,
+		} {
+			check := compileTestSchema(t, rule)
+			if check.ValidateStruct(&struct{ X nested }{cycle}).IsValid() ||
+				check.ValidateStruct(&struct{ X recursive }{array}).IsValid() {
+				t.Fatalf("cyclic value compared equal to a finite array under %s", rule)
+			}
+		}
+
 		seed := maphash.MakeSeed()
 		uniqueSchema := Array(UniqueItems(true))
 		for _, value := range []any{cyclicMap, cyclicSlice, cyclicInterface} {

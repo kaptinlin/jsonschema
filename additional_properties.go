@@ -3,8 +3,6 @@ package jsonschema
 import (
 	"fmt"
 	"strings"
-
-	"github.com/kaptinlin/jsonpointer"
 )
 
 // evaluateAdditionalProperties checks if properties not explicitly defined or matched by patternProperties conform to the schema specified in additionalProperties.
@@ -51,10 +49,8 @@ func evaluateAdditionalProperties(
 			if !coveredProperties[propName] {
 				result, _, _ := schema.AdditionalProperties.evaluate(propValue, dynamicScope)
 				if result != nil {
-					token := jsonpointer.EscapeToken(propName)
-					result.SetEvaluationPath(fmt.Sprintf("/additionalProperties/%s", token)).
-						SetSchemaLocation(schema.SchemaLocation(fmt.Sprintf("/additionalProperties/%s", token))).
-						SetInstanceLocation(fmt.Sprintf("/%s", token))
+					result.setPropertyPaths("/additionalProperties", propName)
+					result.SetSchemaLocation(schema.SchemaLocation("/additionalProperties"))
 
 					results = append(results, result)
 					if !result.IsValid() {
