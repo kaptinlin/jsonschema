@@ -2,7 +2,6 @@ package jsonschema
 
 import (
 	"fmt"
-	"maps"
 	"strconv"
 	"strings"
 )
@@ -64,7 +63,7 @@ func evaluateUnevaluatedItems(
 	// Evaluate unevaluated items
 	for i, item := range items {
 		if _, evaluated := evaluatedItems[i]; !evaluated {
-			result, _, evaluatedMap := schema.UnevaluatedItems.evaluate(item, dynamicScope)
+			result, _, _ := schema.UnevaluatedItems.evaluate(item, dynamicScope)
 			if result != nil {
 				result.SetEvaluationPath(fmt.Sprintf("/unevaluatedItems/%d", i)).
 					SetSchemaLocation(schema.SchemaLocation(fmt.Sprintf("/unevaluatedItems/%d", i))).
@@ -77,8 +76,6 @@ func evaluateUnevaluatedItems(
 					invalidIndexes = append(invalidIndexes, strconv.Itoa(i))
 				}
 			}
-			// Merge evaluation states
-			maps.Copy(evaluatedItems, evaluatedMap)
 		}
 	}
 

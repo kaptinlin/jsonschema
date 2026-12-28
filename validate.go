@@ -126,7 +126,7 @@ func (s *Schema) evaluate(instance any, dynamicScope *DynamicScope) (*Evaluation
 	evaluatedItems := make(map[int]bool)
 
 	if s.Boolean != nil {
-		if err := s.evaluateBoolean(instance, evaluatedProps, evaluatedItems); err != nil {
+		if err := s.evaluateBoolean(); err != nil {
 			result.AddError(err)
 		}
 		return result, evaluatedProps, evaluatedItems
@@ -432,22 +432,10 @@ func (s *Schema) addErrors(result *EvaluationResult, errors []*EvaluationError) 
 	}
 }
 
-func (s *Schema) evaluateBoolean(instance any, evaluatedProps map[string]bool, evaluatedItems map[int]bool) *EvaluationError {
-	if s.Boolean == nil {
-		return nil
-	}
-
-	if *s.Boolean {
-		switch v := instance.(type) {
-		case map[string]any:
-			for key := range v {
-				evaluatedProps[key] = true
-			}
-		case []any:
-			for index := range v {
-				evaluatedItems[index] = true
-			}
-		}
+// evaluateBoolean evaluates a boolean schema. A true schema is equivalent to {}, so it
+// produces no annotations and marks no properties or items as evaluated.
+func (s *Schema) evaluateBoolean() *EvaluationError {
+	if s.Boolean == nil || *s.Boolean {
 		return nil
 	}
 
