@@ -128,28 +128,27 @@ func isValidURI(s string) bool {
 	return err == nil
 }
 
-// resolveRelativeURI resolves a relative URI against a base URI.
+// resolveRelativeURI resolves a relative URI against a base URI. The base needs
+// a scheme and a hierarchical path, but no host: "file:///dir/" is a valid base.
 func resolveRelativeURI(baseURI, relativeURL string) string {
-	if isAbsoluteURI(relativeURL) {
+	if hasURIScheme(relativeURL) {
 		return relativeURL
 	}
 	base, err := url.Parse(baseURI)
-	if err != nil || base.Scheme == "" || base.Host == "" {
+	if err != nil || base.Scheme == "" || base.Opaque != "" {
 		return relativeURL
 	}
 	rel, err := url.Parse(relativeURL)
 	if err != nil {
 		return relativeURL
 	}
-	return base.ResolveReference(rel).String()
+	resolved := base.ResolveReference(rel)
+	// ResolveReference drops the base's "scheme:/path" form.
+	resolved.OmitHost = base.OmitHost
+	return resolved.String()
 }
 
-// isAbsoluteURI checks if the given URL is absolute.
-func isAbsoluteURI(rawURL string) bool {
-	u, err := url.Parse(rawURL)
-	return err == nil && u.Scheme != "" && u.Host != ""
-}
-
+// hasURIScheme reports whether the given URI is absolute, with or without a host.
 func hasURIScheme(rawURL string) bool {
 	u, err := url.Parse(rawURL)
 	return err == nil && u.Scheme != ""
@@ -174,7 +173,7 @@ func getBaseURI(id string) string {
 	if u.Path != "/" && !strings.HasSuffix(u.Path, "/") {
 		u.Path += "/"
 	}
-	if u.Scheme == "" || u.Host == "" {
+	if u.Scheme == "" || u.Opaque != "" {
 		return ""
 	}
 	return u.String()

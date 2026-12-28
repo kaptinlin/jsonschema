@@ -177,6 +177,38 @@ func TestCompileRetrievalAliasAndRelativeID(t *testing.T) {
 	require.Equal(t, []string{"https://example.com/doc.json", "https://example.com/schemas/value.json"}, loaded)
 }
 
+func TestCompileResolvesReferencesAgainstFileURI(t *testing.T) {
+	const ref = `"properties":{"value":{"$ref":"common/value.json"}}`
+	tests := []struct {
+		name    string
+		compile func(*jsonschema.Compiler) (*jsonschema.Schema, error)
+	}{
+		{"$id", func(c *jsonschema.Compiler) (*jsonschema.Schema, error) {
+			return c.Compile([]byte(`{"$id":"file:///schemas/root.json",` + ref + `}`))
+		}},
+		{"retrieval URI", func(c *jsonschema.Compiler) (*jsonschema.Schema, error) {
+			return c.Compile([]byte(`{`+ref+`}`), "file:///schemas/root.json")
+		}},
+		{"default base URI", func(c *jsonschema.Compiler) (*jsonschema.Schema, error) {
+			return c.SetDefaultBaseURI("file:///schemas/").Compile([]byte(`{` + ref + `}`))
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var loaded []string
+			c := jsonschema.NewCompiler().RegisterLoader("file", func(uri string) (io.ReadCloser, error) {
+				loaded = append(loaded, uri)
+				return io.NopCloser(strings.NewReader(`{"type":"integer"}`)), nil
+			})
+			schema, err := tt.compile(c)
+			require.NoError(t, err)
+			require.Equal(t, []string{"file:///schemas/common/value.json"}, loaded)
+			require.True(t, schema.ValidateMap(map[string]any{"value": 3}).IsValid())
+			require.False(t, schema.ValidateMap(map[string]any{"value": "text"}).IsValid())
+		})
+	}
+}
+
 func TestConcurrentCompileConflict(t *testing.T) {
 	c := jsonschema.NewCompiler()
 	start := make(chan struct{})
