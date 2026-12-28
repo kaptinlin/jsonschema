@@ -1,9 +1,14 @@
 package jsonschema
 
 import (
+	stdjson "encoding/json"
+	"math"
+	"reflect"
+	"sync"
 	"testing"
 
-	"github.com/go-json-experiment/json/jsontext"
+	"encoding/json/jsontext"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -96,6 +101,336 @@ func TestValidateJSON(t *testing.T) {
 			assert.Equal(t, tt.expectValid, result.IsValid())
 		})
 	}
+}
+
+func TestValidationErrorsExposeStructuredValues(t *testing.T) {
+	tests := []struct {
+		name     string
+		schema   *Schema
+		instance any
+		keyword  string
+		params   map[string]any
+	}{
+		{
+			name:     "const",
+			schema:   Const("expected"),
+			instance: "received",
+			keyword:  "const",
+			params: map[string]any{
+				"expected": "expected",
+				"received": "received",
+			},
+		},
+		{
+			name:     "null const",
+			schema:   Const(nil),
+			instance: "received",
+			keyword:  "const",
+			params: map[string]any{
+				"expected": nil,
+				"received": "received",
+			},
+		},
+		{
+			name:     "enum",
+			schema:   Enum("red", "green"),
+			instance: "blue",
+			keyword:  "enum",
+			params: map[string]any{
+				"expected": "red, green",
+				"allowed":  []any{"red", "green"},
+				"received": "blue",
+			},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			result := test.schema.Validate(test.instance)
+			require.False(t, result.IsValid())
+			err := result.Errors[test.keyword]
+			require.NotNil(t, err)
+			assert.Equal(t, test.params, err.Params)
+		})
+	}
+}
+
+func TestValidateJSONPreservesExactIntegerBoundaries(t *testing.T) {
+	signed := &Schema{
+		Type:    SchemaType{"integer"},
+		Minimum: NewRat(int64(-9223372036854775808)),
+		Maximum: NewRat(int64(9223372036854775807)),
+	}
+	unsigned := &Schema{
+		Type:    SchemaType{"integer"},
+		Maximum: NewRat(uint64(18446744073709551615)),
+	}
+
+	tests := []struct {
+		name      string
+		schema    *Schema
+		instance  string
+		wantValid bool
+	}{
+		{name: "minimum int64", schema: signed, instance: `-9223372036854775808`, wantValid: true},
+		{name: "maximum int64", schema: signed, instance: `9223372036854775807`, wantValid: true},
+		{name: "maximum uint64", schema: unsigned, instance: `18446744073709551615`, wantValid: true},
+		{name: "below minimum int64", schema: signed, instance: `-9223372036854775809`, wantValid: false},
+		{name: "above maximum int64", schema: signed, instance: `9223372036854775808`, wantValid: false},
+		{name: "above maximum uint64", schema: unsigned, instance: `18446744073709551616`, wantValid: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result := tt.schema.ValidateJSON([]byte(tt.instance))
+			assert.Equal(t, tt.wantValid, result.IsValid(), "validation errors: %v", result.Errors)
+		})
+	}
+}
+
+func TestValidateJSONPreservesAdjacentUnsafeIntegers(t *testing.T) {
+	compiler := NewCompiler().SetAssertFormat(true)
+	schema, err := compiler.Compile([]byte(`{
+		"type":"object",
+		"properties":{"value":{"type":"integer","minimum":9007199254740993}}
+	}`))
+	require.NoError(t, err)
+
+	assert.True(t, schema.ValidateJSON([]byte(`{"value":9007199254740993}`)).IsValid())
+	assert.False(t, schema.ValidateJSON([]byte(`{"value":9007199254740992}`)).IsValid())
+}
+
+func TestExactIntegerBoundaryAcrossValidationEntryPoints(t *testing.T) {
+	compiler := NewCompiler()
+	schema, err := compiler.Compile([]byte(`{
+		"type":"object",
+		"properties":{"value":{"type":"integer","maximum":18446744073709551615}},
+		"required":["value"]
+	}`))
+	require.NoError(t, err)
+
+	type document struct {
+		Value any `json:"value"`
+	}
+	validMap := map[string]any{"value": stdjson.Number("18446744073709551615")}
+	invalidMap := map[string]any{"value": stdjson.Number("18446744073709551616")}
+	tests := []struct {
+		name     string
+		validate func() *EvaluationResult
+		valid    bool
+	}{
+		{name: "Validate valid JSON", validate: func() *EvaluationResult {
+			return schema.Validate([]byte(`{"value":18446744073709551615}`))
+		}, valid: true},
+		{name: "Validate invalid JSON", validate: func() *EvaluationResult {
+			return schema.Validate([]byte(`{"value":18446744073709551616}`))
+		}, valid: false},
+		{name: "ValidateJSON valid", validate: func() *EvaluationResult {
+			return schema.ValidateJSON([]byte(`{"value":18446744073709551615}`))
+		}, valid: true},
+		{name: "ValidateJSON invalid", validate: func() *EvaluationResult {
+			return schema.ValidateJSON([]byte(`{"value":18446744073709551616}`))
+		}, valid: false},
+		{name: "ValidateMap valid", validate: func() *EvaluationResult {
+			return schema.ValidateMap(validMap)
+		}, valid: true},
+		{name: "ValidateMap invalid", validate: func() *EvaluationResult {
+			return schema.ValidateMap(invalidMap)
+		}, valid: false},
+		{name: "ValidateStruct valid", validate: func() *EvaluationResult {
+			return schema.ValidateStruct(document{Value: uint64(math.MaxUint64)})
+		}, valid: true},
+		{name: "ValidateStruct invalid", validate: func() *EvaluationResult {
+			return schema.ValidateStruct(document{Value: stdjson.Number("18446744073709551616")})
+		}, valid: false},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			assert.Equal(t, test.valid, test.validate().IsValid())
+		})
+	}
+}
+
+func TestValidateJSONPreservesExactNumberForms(t *testing.T) {
+	tests := []struct {
+		name      string
+		schema    *Schema
+		instance  string
+		wantValid bool
+	}{
+		{name: "decimal integer", schema: &Schema{Type: SchemaType{"integer"}}, instance: `1.0`, wantValid: true},
+		{name: "exponent integer", schema: &Schema{Type: SchemaType{"integer"}}, instance: `1e0`, wantValid: true},
+		{name: "fraction", schema: &Schema{Type: SchemaType{"integer"}}, instance: `1e-1`, wantValid: false},
+		{
+			name:      "long decimal",
+			schema:    &Schema{Type: SchemaType{"number"}, Maximum: NewRat("0.123456789012345678901")},
+			instance:  `0.123456789012345678901`,
+			wantValid: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result := tt.schema.ValidateJSON([]byte(tt.instance))
+			assert.Equal(t, tt.wantValid, result.IsValid(), "validation errors: %v", result.Errors)
+		})
+	}
+}
+
+func TestValidateJSONPreservesNumericEnumEquality(t *testing.T) {
+	tests := []struct {
+		name     string
+		schema   string
+		instance string
+	}{
+		{name: "scalar", schema: `{"enum":[1]}`, instance: `1.0`},
+		{name: "nested", schema: `{"enum":[{"n":1}]}`, instance: `{"n":1.0}`},
+		{
+			name:     "large integer",
+			schema:   `{"enum":[18446744073709551615]}`,
+			instance: `18446744073709551615`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			compiler := NewCompiler()
+			schema, err := compiler.Compile([]byte(tt.schema))
+			require.NoError(t, err)
+
+			result := schema.ValidateJSON([]byte(tt.instance))
+
+			assert.True(t, result.IsValid(), "mathematically equal JSON numbers should match enum: %v", result.Errors)
+		})
+	}
+}
+
+func TestValidateJSONPreservesNumericConstEquality(t *testing.T) {
+	tests := []struct {
+		name     string
+		schema   string
+		instance string
+	}{
+		{
+			name:     "large integer",
+			schema:   `{"const":18446744073709551615}`,
+			instance: `18446744073709551615`,
+		},
+		{
+			name:     "nested",
+			schema:   `{"const":{"n":[1]}}`,
+			instance: `{"n":[1.0]}`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			compiler := NewCompiler()
+			schema, err := compiler.Compile([]byte(tt.schema))
+			require.NoError(t, err)
+
+			result := schema.ValidateJSON([]byte(tt.instance))
+
+			assert.True(t, result.IsValid(), "mathematically equal JSON numbers should match const: %v", result.Errors)
+		})
+	}
+}
+
+func TestValidateJSONPreservesNestedExactNumbers(t *testing.T) {
+	compiler := NewCompiler()
+	schema, err := compiler.Compile([]byte(`{
+		"type":"object",
+		"properties":{
+			"values":{
+				"type":"array",
+				"items":{"type":"integer","maximum":18446744073709551615}
+			}
+		}
+	}`))
+	require.NoError(t, err)
+
+	result := schema.ValidateJSON([]byte(`{"values":[18446744073709551615]}`))
+
+	assert.True(t, result.IsValid(), "nested exact number should validate: %v", result.Errors)
+}
+
+func TestValidateJSONPreservesNumericUniqueItemsEquality(t *testing.T) {
+	compiler := NewCompiler()
+	schema, err := compiler.Compile([]byte(`{"type":"array","uniqueItems":true}`))
+	require.NoError(t, err)
+
+	result := schema.ValidateJSON([]byte(`[1,1.0]`))
+
+	assert.False(t, result.IsValid(), "mathematically equal JSON numbers should not be unique")
+}
+
+func TestNamedNumericValueUsesNumericConstraints(t *testing.T) {
+	type Count int64
+
+	schema := &Schema{
+		Type:    SchemaType{"integer"},
+		Minimum: NewRat(40),
+		Maximum: NewRat(50),
+	}
+
+	assert.True(t, schema.ValidateStruct(Count(42)).IsValid())
+	assert.False(t, schema.ValidateStruct(Count(39)).IsValid())
+}
+
+func TestNamedLargeIntegralFloatIsInteger(t *testing.T) {
+	type Measurement float64
+
+	schema := &Schema{Type: SchemaType{"integer"}}
+
+	assert.True(t, schema.ValidateStruct(Measurement(math.MaxFloat64)).IsValid())
+}
+
+func TestNumericRepresentationsShareValidationSemantics(t *testing.T) {
+	type (
+		namedInt     int
+		namedInt8    int8
+		namedInt16   int16
+		namedInt32   int32
+		namedInt64   int64
+		namedUint    uint
+		namedUint8   uint8
+		namedUint16  uint16
+		namedUint32  uint32
+		namedUint64  uint64
+		namedFloat32 float32
+		namedFloat64 float64
+	)
+
+	values := []any{
+		int(6), int8(6), int16(6), int32(6), int64(6),
+		uint(6), uint8(6), uint16(6), uint32(6), uint64(6),
+		float32(6), float64(6), stdjson.Number("6"),
+		namedInt(6), namedInt8(6), namedInt16(6), namedInt32(6), namedInt64(6),
+		namedUint(6), namedUint8(6), namedUint16(6), namedUint32(6), namedUint64(6),
+		namedFloat32(6), namedFloat64(6),
+	}
+	numericSchema := &Schema{
+		Type:       SchemaType{"integer"},
+		Minimum:    NewRat(6),
+		Maximum:    NewRat(6),
+		MultipleOf: NewRat(3),
+		Enum:       []any{stdjson.Number("6")},
+		Const:      &ConstValue{Value: int64(6), IsSet: true},
+	}
+	uniqueSchema := Array(UniqueItems(true))
+
+	for _, value := range values {
+		t.Run(reflect.TypeOf(value).String(), func(t *testing.T) {
+			assert.True(t, numericSchema.ValidateStruct(value).IsValid())
+			assert.False(t, uniqueSchema.Validate([]any{value, stdjson.Number("6")}).IsValid())
+		})
+	}
+}
+
+func TestNewRatStringParsingDoesNotChangeValidationType(t *testing.T) {
+	assert.Equal(t, "1/3", NewRat("1/3").RatString())
+	assert.False(t, (&Schema{Type: SchemaType{"number"}}).Validate("1/3").IsValid())
 }
 
 func TestValidateStructReportsInvalidJSONByteInput(t *testing.T) {
@@ -238,8 +573,9 @@ func TestValidateRequiredPropertyWithDefault(t *testing.T) {
 	})
 }
 
-func TestEvaluatePatternCachesCompiledPattern(t *testing.T) {
+func TestEvaluatePatternUsesPrecompiledPattern(t *testing.T) {
 	schema := &Schema{Pattern: new("^[A-Za-z]+$")}
+	schema.compileRegexCaches()
 
 	err := evaluatePattern(schema, "Alice")
 	require.Nil(t, err)
@@ -259,6 +595,89 @@ func TestEvaluatePatternCachesCompiledPattern(t *testing.T) {
 		"pattern": "^[A-Za-z]+$",
 		"value":   "Bob123",
 	}, err.Params)
+}
+
+func TestDirectSchemaPatternPropertiesAcrossValidationMethods(t *testing.T) {
+	patterns := SchemaMap{
+		"^x-": {Type: SchemaType{"string"}},
+	}
+	schema := &Schema{
+		PatternProperties:    &patterns,
+		AdditionalProperties: &Schema{Boolean: new(false)},
+	}
+	type object struct {
+		Label string `json:"x-label"`
+	}
+
+	tests := []struct {
+		name     string
+		validate func() *EvaluationResult
+	}{
+		{name: "Validate", validate: func() *EvaluationResult {
+			return schema.Validate(object{Label: "ok"})
+		}},
+		{name: "ValidateJSON", validate: func() *EvaluationResult {
+			return schema.ValidateJSON([]byte(`{"x-label":"ok"}`))
+		}},
+		{name: "ValidateMap", validate: func() *EvaluationResult {
+			return schema.ValidateMap(map[string]any{"x-label": "ok"})
+		}},
+		{name: "ValidateStruct", validate: func() *EvaluationResult {
+			return schema.ValidateStruct(object{Label: "ok"})
+		}},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			result := test.validate()
+			assert.True(t, result.IsValid(), "unexpected validation errors: %v", result.Errors)
+		})
+	}
+}
+
+func TestValidateJSONConcurrentSafe(t *testing.T) {
+	compiler := NewCompiler()
+	compiled, err := compiler.Compile([]byte(`{
+		"type": "object",
+		"properties": {
+			"name": {"type": "string", "pattern": "^[A-Za-z]+$"}
+		},
+		"patternProperties": {
+			"^x-": {"type": "string"}
+		}
+	}`))
+	require.NoError(t, err)
+
+	patterns := SchemaMap{"^x-": {Type: SchemaType{"string"}}}
+	direct := &Schema{
+		PatternProperties:    &patterns,
+		AdditionalProperties: &Schema{Boolean: new(false)},
+	}
+
+	for _, test := range []struct {
+		name   string
+		schema *Schema
+		data   []byte
+	}{
+		{name: "compiled", schema: compiled, data: []byte(`{"name":"Alice","x-label":"ok"}`)},
+		{name: "direct", schema: direct, data: []byte(`{"x-label":"ok"}`)},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			const workers = 32
+			var wg sync.WaitGroup
+			wg.Add(workers)
+			for range workers {
+				go func() {
+					defer wg.Done()
+					for range 100 {
+						result := test.schema.ValidateJSON(test.data)
+						assert.True(t, result.IsValid())
+					}
+				}()
+			}
+			wg.Wait()
+		})
+	}
 }
 
 func TestEvaluatePatternInvalidPattern(t *testing.T) {
@@ -873,6 +1292,61 @@ func TestDynamicRefValidatesAgainstResolvedDynamicAnchor(t *testing.T) {
 	assert.False(t, result.IsValid())
 }
 
+func TestDynamicRefFindsAnchorInResourceEnteredThroughPointerRef(t *testing.T) {
+	// The $ref chain enters "second" and "third" through "#/$defs/stuff",
+	// never through their roots. Both resources are still in the dynamic
+	// scope, so "#name" must resolve to the outermost anchor: maxLength 2.
+	compiler := NewCompiler()
+	schema, err := compiler.Compile([]byte(`{
+		"$id": "https://example.com/dynamic-scope/base",
+		"$ref": "first#/$defs/stuff",
+		"$defs": {
+			"first": {
+				"$id": "first",
+				"$defs": {"stuff": {"$ref": "second#/$defs/stuff"}}
+			},
+			"second": {
+				"$id": "second",
+				"$defs": {
+					"stuff": {"$ref": "third#/$defs/stuff"},
+					"name": {"$dynamicAnchor": "name", "maxLength": 2}
+				}
+			},
+			"third": {
+				"$id": "third",
+				"$defs": {
+					"stuff": {
+						"type": "object",
+						"properties": {"name": {"$dynamicRef": "#name"}}
+					},
+					"name": {"$dynamicAnchor": "name", "maxLength": 3}
+				}
+			}
+		}
+	}`))
+	require.NoError(t, err)
+
+	type record struct {
+		Name string `json:"name"`
+	}
+	tests := []struct {
+		name  string
+		valid bool
+	}{
+		{name: "hi", valid: true},
+		{name: "hey", valid: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			object := map[string]any{"name": tt.name}
+			assert.Equal(t, tt.valid, schema.Validate(object).IsValid(), "Validate")
+			assert.Equal(t, tt.valid, schema.ValidateMap(object).IsValid(), "ValidateMap")
+			assert.Equal(t, tt.valid, schema.ValidateStruct(record{Name: tt.name}).IsValid(), "ValidateStruct")
+			assert.Equal(t, tt.valid, schema.ValidateJSON([]byte(`{"name":"`+tt.name+`"}`)).IsValid(), "ValidateJSON")
+		})
+	}
+}
+
 func TestConditionalThenAndElseBranchesReportMismatches(t *testing.T) {
 	schema := If(Object(Prop("kind", Const("premium")))).Then(
 		Object(Prop("features", Array(MinItems(2)))),
@@ -1055,6 +1529,19 @@ func TestContentValidation(t *testing.T) {
 	}
 }
 
+func TestContentValidationPreservesExactJSONNumbers(t *testing.T) {
+	compiler := NewCompiler()
+	schema, err := compiler.Compile([]byte(`{"type":"string","contentMediaType":"application/json"}`))
+	require.NoError(t, err)
+	schema.ContentSchema = &Schema{
+		Type:    SchemaType{"integer"},
+		Maximum: NewRat(uint64(18446744073709551615)),
+	}
+
+	assert.True(t, schema.ValidateJSON([]byte(`"18446744073709551615"`)).IsValid())
+	assert.False(t, schema.ValidateJSON([]byte(`"18446744073709551616"`)).IsValid())
+}
+
 func TestFormatTypeMatching(t *testing.T) {
 	compiler := NewCompiler()
 	compiler.SetAssertFormat(true)
@@ -1136,6 +1623,54 @@ func TestObjectValidationHelpers(t *testing.T) {
 	}
 }
 
+func TestPropertyLocationsEscapePointerTokens(t *testing.T) {
+	type record struct {
+		Value string `json:"a/b~c"`
+	}
+	obj := map[string]any{"a/b~c": "x"}
+	for _, tt := range []struct {
+		keyword, document, evaluationPath, schemaLocation, errorKey string
+	}{
+		{"properties", `{"properties":{"a/b~c":{"type":"integer"}}}`, "/properties/a~1b~0c", "#/properties/a~1b~0c", "type"},
+		{"patternProperties", `{"patternProperties":{"a/b~":{"type":"integer"}}}`, "/patternProperties/a~1b~0c", "#/patternProperties/a~1b~0", "type"},
+		{"additionalProperties", `{"additionalProperties":{"type":"integer"}}`, "/additionalProperties/a~1b~0c", "#/additionalProperties", "type"},
+		{"propertyNames", `{"propertyNames":{"maxLength":1}}`, "/propertyNames/a~1b~0c", "#/propertyNames", "maxLength"},
+		{"dependentSchemas", `{"dependentSchemas":{"a/b~c":{"required":["d"]}}}`, "/dependentSchemas/a~1b~0c", "#/dependentSchemas/a~1b~0c", "required"},
+		{"unevaluatedProperties", `{"unevaluatedProperties":false}`, "/unevaluatedProperties", "#/unevaluatedProperties", "schema"},
+	} {
+		t.Run(tt.keyword, func(t *testing.T) {
+			schema := compileTestSchema(t, tt.document)
+			for name, result := range map[string]*EvaluationResult{
+				"Validate":       schema.Validate(obj),
+				"ValidateMap":    schema.ValidateMap(obj),
+				"ValidateJSON":   schema.ValidateJSON([]byte(`{"a/b~c":"x"}`)),
+				"ValidateStruct": schema.ValidateStruct(record{Value: "x"}),
+			} {
+				t.Run(name, func(t *testing.T) {
+					require.False(t, result.IsValid())
+					require.Len(t, result.Details, 1)
+					detail := result.Details[0]
+					assert.Equal(t, "/a~1b~0c", detail.InstanceLocation)
+					assert.Equal(t, tt.evaluationPath, detail.EvaluationPath)
+					assert.Equal(t, tt.schemaLocation, detail.SchemaLocation)
+					assert.Contains(t, result.DetailedErrors(), "/a~1b~0c/"+tt.errorKey)
+				})
+			}
+		})
+	}
+}
+
+func TestDetailedErrorsDistinguishesLiteralAndNestedNames(t *testing.T) {
+	schema := compileTestSchema(t, `{"properties":{
+		"a/b":{"type":"integer"},
+		"a":{"properties":{"b":{"type":"string"}}}
+	}}`)
+	result := schema.ValidateJSON([]byte(`{"a/b":"x","a":{"b":1}}`))
+	errs := result.DetailedErrors()
+	assert.Contains(t, errs, "/a~1b/type")
+	assert.Contains(t, errs, "/a/b/type")
+}
+
 func TestUniqueItemsWithTypedValues(t *testing.T) {
 	type NamedInts []int
 	type NamedObject map[string]uint8
@@ -1150,6 +1685,17 @@ func TestUniqueItemsWithTypedValues(t *testing.T) {
 	assert.False(t, schema.Validate([]any{[]any{"a"}, []any{"a"}}).IsValid())
 	assert.False(t, schema.Validate([]any{NamedInts{1, 2}, NamedInts{1, 2}}).IsValid())
 	assert.False(t, schema.Validate([]any{NamedObject{"a": 1}, NamedObject{"a": 1}}).IsValid())
+}
+
+func TestJSONEqualityUsesNamedStringMapKeysByText(t *testing.T) {
+	type JSONKey string
+
+	plain := map[string]int{"answer": 42}
+	named := map[JSONKey]int{"answer": 42}
+
+	assert.True(t, Enum(plain).Validate(named).IsValid())
+	assert.True(t, Const(plain).Validate(named).IsValid())
+	assert.False(t, Array(UniqueItems(true)).Validate([]any{plain, named}).IsValid())
 }
 
 func TestBooleanSchemasEvaluateObjectAndArrayInputs(t *testing.T) {
@@ -1198,12 +1744,63 @@ func TestIsTimeRFC3339Boundaries(t *testing.T) {
 		{name: "empty fractional seconds", value: "23:59:59.Z", want: false},
 		{name: "invalid offset sign", value: "23:59:59~00:00", want: false},
 		{name: "invalid offset minute", value: "23:59:59+00:60", want: false},
+		{name: "signed hour", value: "+9:30:00Z", want: false},
+		{name: "signed minute", value: "12:+9:00Z", want: false},
+		{name: "signed second", value: "12:00:+9Z", want: false},
+		{name: "signed offset hour", value: "12:00:00++9:00", want: false},
+		{name: "signed offset minute", value: "12:00:00+09:+0", want: false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
 			assert.Equal(t, tt.want, IsTime(tt.value))
+		})
+	}
+}
+
+func TestIsIPV4RejectsSignedOctets(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name  string
+		value string
+	}{
+		{name: "leading plus", value: "+1.2.3.4"},
+		{name: "plus in a middle octet", value: "1.+2.3.4"},
+		{name: "negative zero", value: "1.2.3.-0"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			assert.False(t, IsIPV4(tt.value))
+		})
+	}
+}
+
+func TestSignedFormatPartsWithAssertion(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		format  string
+		invalid string
+		valid   string
+	}{
+		{"ipv4", `"+1.2.3.4"`, `"1.2.3.4"`},
+		{"time", `"12:00:00+09:+0"`, `"12:00:00+09:00"`},
+		{"date-time", `"2020-01-01T+9:30:00Z"`, `"2020-01-01T09:30:00Z"`},
+	} {
+		t.Run(tc.format, func(t *testing.T) {
+			document := []byte(`{"format":"` + tc.format + `"}`)
+			annotation, err := NewCompiler().Compile(document)
+			require.NoError(t, err)
+			assertion, err := NewCompiler().SetAssertFormat(true).Compile(document)
+			require.NoError(t, err)
+
+			assert.True(t, annotation.ValidateJSON([]byte(tc.invalid)).IsValid())
+			assert.False(t, assertion.ValidateJSON([]byte(tc.invalid)).IsValid())
+			assert.True(t, assertion.ValidateJSON([]byte(tc.valid)).IsValid())
 		})
 	}
 }
@@ -1217,15 +1814,20 @@ func TestFormatValidatorsEdgeCases(t *testing.T) {
 		nonString any
 	}{
 		{name: "date time", validate: IsDateTime, valid: "2024-02-29T23:59:60Z", invalid: "2024-02-29 23:59:59Z", nonString: 42},
+		{name: "date", validate: IsDate, valid: "2024-02-29", invalid: "2023-02-29", nonString: 42},
 		{name: "time", validate: IsTime, valid: "23:59:60Z", invalid: "22:59:60Z", nonString: 42},
 		{name: "duration", validate: IsDuration, valid: "P1Y2M3DT4H5M6S", invalid: "P1D2Y", nonString: 42},
 		{name: "period", validate: IsPeriod, valid: "2024-01-01T00:00:00Z/P1D", invalid: "P1D/P2D", nonString: 42},
-		{name: "hostname", validate: IsHostname, valid: "example.com.", invalid: "-bad.example", nonString: 42},
+		{name: "hostname", validate: IsHostname, valid: "example.com.", invalid: "example.-bad", nonString: 42},
 		{name: "email", validate: IsEmail, valid: "user@example.com", invalid: "user@-bad.example", nonString: 42},
+		{name: "idn hostname", validate: IsIDNHostname, valid: "\u5b9e\u4f8b.\u6d4b\u8bd5", invalid: "-\u5b9e\u4f8b.\u6d4b\u8bd5", nonString: 42},
+		{name: "idn email", validate: IsIDNEmail, valid: "\u7528\u6237@\u5b9e\u4f8b.\u6d4b\u8bd5", invalid: "user@-\u5b9e\u4f8b.\u6d4b\u8bd5", nonString: 42},
 		{name: "ipv4", validate: IsIPV4, valid: "192.168.0.1", invalid: "192.168.001.1", nonString: 42},
 		{name: "ipv6", validate: IsIPV6, valid: "2001:db8::1", invalid: "127.0.0.1", nonString: 42},
 		{name: "uri", validate: IsURI, valid: "https://example.com/path", invalid: "relative/path", nonString: 42},
 		{name: "uri reference", validate: IsURIReference, valid: "relative/path", invalid: `relative\path`, nonString: 42},
+		{name: "iri", validate: IsIRI, valid: "https://\u4f8b\u5b50.\u6d4b\u8bd5/\u8def\u5f84", invalid: "\u76f8\u5bf9/\u8def\u5f84", nonString: 42},
+		{name: "iri reference", validate: IsIRIReference, valid: "\u76f8\u5bf9/\u8def\u5f84", invalid: "\u76f8\u5bf9\\\\\u8def\u5f84", nonString: 42},
 		{name: "uri template", validate: IsURITemplate, valid: "https://example.com/{id}", invalid: "https://example.com/{{id}}", nonString: 42},
 		{name: "json pointer", validate: IsJSONPointer, valid: "/items/0", invalid: "items/0", nonString: 42},
 		{name: "relative json pointer", validate: IsRelativeJSONPointer, valid: "1/name", invalid: "01/name", nonString: 42},

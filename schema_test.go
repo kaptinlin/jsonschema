@@ -2,12 +2,19 @@ package jsonschema
 
 import (
 	"bytes"
+	"math"
 	"testing"
 
-	"github.com/go-json-experiment/json"
-	"github.com/go-json-experiment/json/jsontext"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+)
+
+var (
+	_ json.MarshalerTo = (*Schema)(nil)
+	_ json.MarshalerTo = (*SchemaMap)(nil)
 )
 
 func TestGetRootSchema(t *testing.T) {
@@ -39,14 +46,14 @@ func TestSchemaInitialization(t *testing.T) {
 			id:              "http://example.com/schema",
 			expectedID:      "http://example.com/schema",
 			expectedURI:     "http://example.com/schema",
-			expectedBaseURI: "http://example.com/",
+			expectedBaseURI: "http://example.com/schema",
 		},
 		{
 			name:            "Schema with relative $id",
 			id:              "schema",
 			expectedID:      "schema",
 			expectedURI:     "http://default.com/schema",
-			expectedBaseURI: "http://default.com/",
+			expectedBaseURI: "http://default.com/schema",
 		},
 		{
 			name:            "Schema without $id",
@@ -227,22 +234,9 @@ func TestConstructorCompilerBehavior(t *testing.T) {
 }
 
 func TestSchemaUnresolvedRefs(t *testing.T) {
-	compiler := NewCompiler()
-
-	refSchemaJSON := `{
-		"$id": "http://example.com/ref",
-		"type": "object",
-		"properties": {
-			"userInfo": {"$ref": "http://example.com/base"}
-		}
-	}`
-
-	schema, err := compiler.Compile([]byte(refSchemaJSON))
-	require.NoError(t, err, "Failed to resolve reference")
-
-	unresolved := schema.UnresolvedReferenceURIs()
-	assert.Len(t, unresolved, 1, "Should have 1 unresolved ref")
-	assert.Equal(t, []string{"http://example.com/base"}, unresolved, "Should have correct unresolved schema")
+	schema := Object(Prop("userInfo", Ref("urn:test:missing")))
+	assert.Equal(t, []string{"urn:test:missing"}, schema.UnresolvedReferenceURIs())
+	assert.False(t, schema.ValidateMap(map[string]any{}).IsValid())
 }
 
 func TestDeterministicMarshal(t *testing.T) {
@@ -266,6 +260,53 @@ func TestDeterministicMarshal(t *testing.T) {
 	assert.Contains(t, string(data), `"type":"object"`)
 }
 
+func TestSchemaMarshalPreservesLargeIntegerConstraint(t *testing.T) {
+	t.Parallel()
+
+	schema := &Schema{
+		Type:    SchemaType{"integer"},
+		Maximum: NewRat(uint64(math.MaxUint64)),
+	}
+
+	data, err := json.Marshal(schema)
+	require.NoError(t, err)
+	assert.Equal(t, `{"maximum":18446744073709551615,"type":"integer"}`, string(data))
+}
+
+func TestSchemaNumericKeywordsRoundTripExactly(t *testing.T) {
+	t.Parallel()
+
+	compiler := NewCompiler()
+	original, err := compiler.Compile([]byte(`{
+		"type":"number",
+		"multipleOf":0.000000000000000000001,
+		"minimum":-0.123456789012345678901,
+		"maximum":10.123456789012345678901,
+		"exclusiveMinimum":-0.123456789012345678900,
+		"exclusiveMaximum":10.123456789012345678900
+	}`))
+	require.NoError(t, err)
+
+	data, err := json.Marshal(original)
+	require.NoError(t, err)
+	roundTrip, err := compiler.Compile(data)
+	require.NoError(t, err)
+
+	assert.Zero(t, original.MultipleOf.Cmp(roundTrip.MultipleOf.Rat))
+	assert.Zero(t, original.Minimum.Cmp(roundTrip.Minimum.Rat))
+	assert.Zero(t, original.Maximum.Cmp(roundTrip.Maximum.Rat))
+	assert.Zero(t, original.ExclusiveMinimum.Cmp(roundTrip.ExclusiveMinimum.Rat))
+	assert.Zero(t, original.ExclusiveMaximum.Cmp(roundTrip.ExclusiveMaximum.Rat))
+}
+
+func TestSchemaMarshalRejectsNonTerminatingNumericKeyword(t *testing.T) {
+	t.Parallel()
+
+	data, err := json.Marshal(&Schema{Type: SchemaType{"number"}, Minimum: NewRat("1/3")})
+	require.ErrorIs(t, err, ErrRatConversion)
+	assert.Empty(t, data)
+}
+
 func TestSchemaMarshalJSONToStreamsDeterministicSchema(t *testing.T) {
 	schema := &Schema{
 		Type:  SchemaType{"object"},
@@ -278,7 +319,7 @@ func TestSchemaMarshalJSONToStreamsDeterministicSchema(t *testing.T) {
 	}
 
 	var buf bytes.Buffer
-	err := schema.MarshalJSONTo(jsontext.NewEncoder(&buf), json.DefaultOptionsV2())
+	err := json.MarshalEncode(jsontext.NewEncoder(&buf), schema, json.DefaultOptionsV2())
 	require.NoError(t, err)
 
 	assert.JSONEq(t, `{"const":null,"properties":{"alpha":{"type":"integer"},"zeta":{"type":"string"}},"type":"object","x-extension":"kept"}`, buf.String())
@@ -291,13 +332,13 @@ func TestSchemaMapMarshalJSONToStreamsMapAndNil(t *testing.T) {
 	}
 
 	var buf bytes.Buffer
-	err := schemaMap.MarshalJSONTo(jsontext.NewEncoder(&buf), json.DefaultOptionsV2())
+	err := json.MarshalEncode(jsontext.NewEncoder(&buf), &schemaMap, json.DefaultOptionsV2())
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"alpha":{"type":"string"},"beta":{"type":"boolean"}}`, buf.String())
 
 	buf.Reset()
 	var nilMap *SchemaMap
-	err = nilMap.MarshalJSONTo(jsontext.NewEncoder(&buf), json.DefaultOptionsV2())
+	err = json.MarshalEncode(jsontext.NewEncoder(&buf), nilMap, json.DefaultOptionsV2())
 	require.NoError(t, err)
 	assert.JSONEq(t, `null`, buf.String())
 }

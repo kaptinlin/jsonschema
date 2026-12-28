@@ -5,6 +5,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/kaptinlin/jsonpointer"
 )
 
 func (s *Schema) compilePatterns() {
@@ -19,6 +21,15 @@ func (s *Schema) compilePatterns() {
 			s.compiledPatterns[pattern] = regex
 		}
 	}
+}
+
+func (s *Schema) regexpForPatternProperty(pattern string) *regexp.Regexp {
+	if regex := s.compiledPatterns[pattern]; regex != nil {
+		return regex
+	}
+
+	regex, _ := regexp.Compile(pattern)
+	return regex
 }
 
 // evaluatePatternProperties checks if properties in the data object that match regex patterns conform to the schemas specified in the schema's patternProperties attribute.
@@ -42,17 +53,10 @@ func evaluatePatternProperties(
 	var results []*EvaluationResult
 
 	for patternKey, patternSchema := range *schema.PatternProperties {
-		regex, ok := schema.compiledPatterns[patternKey]
-		if !ok {
-			var err error
-			regex, err = regexp.Compile(patternKey)
-			if err != nil {
-				if !slices.Contains(invalidPatterns, patternKey) {
-					invalidPatterns = append(invalidPatterns, patternKey)
-				}
-				continue
-			}
-			schema.compiledPatterns[patternKey] = regex
+		regex := schema.regexpForPatternProperty(patternKey)
+		if regex == nil {
+			invalidPatterns = append(invalidPatterns, patternKey)
+			continue
 		}
 
 		for propName, propValue := range object {
@@ -61,9 +65,8 @@ func evaluatePatternProperties(
 
 				result, _, _ := patternSchema.evaluate(propValue, dynamicScope)
 				if result != nil {
-					result.SetEvaluationPath(fmt.Sprintf("/patternProperties/%s", propName)).
-						SetSchemaLocation(schema.SchemaLocation(fmt.Sprintf("/patternProperties/%s", propName))).
-						SetInstanceLocation(fmt.Sprintf("/%s", propName))
+					result.setPropertyPaths("/patternProperties", propName)
+					result.SetSchemaLocation(schema.SchemaLocation("/patternProperties/" + jsonpointer.EscapeToken(patternKey)))
 
 					results = append(results, result)
 

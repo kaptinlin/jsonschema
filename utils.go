@@ -3,9 +3,7 @@ package jsonschema
 import (
 	"fmt"
 	"maps"
-	"math/big"
 	"net/url"
-	"path"
 	"reflect"
 	"strings"
 
@@ -36,20 +34,21 @@ func mergeStringMaps(map1, map2 map[string]bool) map[string]bool {
 
 // getDataType identifies the JSON schema type for a given Go value.
 func getDataType(v any) string {
-	switch v := v.(type) {
+	if number, ok := numberRat(v); ok {
+		if number == nil {
+			return "unknown"
+		}
+		if number.IsInt() {
+			return "integer"
+		}
+		return "number"
+	}
+
+	switch v.(type) {
 	case nil:
 		return "null"
 	case bool:
 		return "boolean"
-	case float32, float64:
-		// Convert to big.Float to check if it can be considered an integer
-		bigFloat := new(big.Float).SetFloat64(reflect.ValueOf(v).Float())
-		if _, acc := bigFloat.Int(nil); acc == big.Exact {
-			return "integer"
-		}
-		return "number"
-	case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64:
-		return "integer"
 	case string:
 		return "string"
 	case []any:
@@ -65,30 +64,26 @@ func getDataType(v any) string {
 
 // getDataTypeReflect uses reflection to determine the JSON schema type for complex Go types.
 func getDataTypeReflect(v any) string {
-	rv := reflect.ValueOf(v)
-
-	// Handle pointers by dereferencing them
-	for rv.Kind() == reflect.Pointer {
-		if rv.IsNil() {
-			return "null"
-		}
-		rv = rv.Elem()
+	rv, ok := indirectJSONValue(reflect.ValueOf(v))
+	if !ok {
+		return "unknown"
 	}
-
-	switch rv.Kind() {
-	case reflect.Invalid:
+	if !rv.IsValid() {
 		return "null"
-	case reflect.Bool:
-		return "boolean"
-	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
-		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
-		return "integer"
-	case reflect.Float32, reflect.Float64:
-		f := rv.Float()
-		if f == float64(int64(f)) {
+	}
+	if number, ok := numberRat(rv.Interface()); ok {
+		if number == nil {
+			return "unknown"
+		}
+		if number.IsInt() {
 			return "integer"
 		}
 		return "number"
+	}
+
+	switch rv.Kind() {
+	case reflect.Bool:
+		return "boolean"
 	case reflect.String:
 		return "string"
 	case reflect.Slice, reflect.Array:
@@ -101,11 +96,6 @@ func getDataTypeReflect(v any) string {
 		return "unknown"
 	case reflect.Struct:
 		return "object"
-	case reflect.Interface:
-		if rv.IsNil() {
-			return "null"
-		}
-		return getDataType(rv.Interface())
 	case reflect.Uintptr, reflect.Complex64, reflect.Complex128, reflect.Chan, reflect.Func, reflect.Pointer, reflect.UnsafePointer:
 		return "unknown"
 	default:
@@ -128,56 +118,33 @@ func isValidURI(s string) bool {
 	return err == nil
 }
 
-// resolveRelativeURI resolves a relative URI against a base URI.
+// A hierarchical base can have an empty host, as in file:///dir/schema.json.
 func resolveRelativeURI(baseURI, relativeURL string) string {
-	if isAbsoluteURI(relativeURL) {
-		return relativeURL
-	}
-	base, err := url.Parse(baseURI)
-	if err != nil || base.Scheme == "" || base.Host == "" {
+	if baseURI == "" {
 		return relativeURL
 	}
 	rel, err := url.Parse(relativeURL)
-	if err != nil {
+	if err != nil || rel.IsAbs() {
 		return relativeURL
 	}
-	return base.ResolveReference(rel).String()
+	base, err := url.Parse(baseURI)
+	if err != nil || !base.IsAbs() || base.Opaque != "" {
+		return relativeURL
+	}
+	resolved := base.ResolveReference(rel)
+	// ResolveReference drops the base's "scheme:/path" form.
+	resolved.OmitHost = base.OmitHost
+	return resolved.String()
 }
 
-// isAbsoluteURI checks if the given URL is absolute.
-func isAbsoluteURI(rawURL string) bool {
-	u, err := url.Parse(rawURL)
-	return err == nil && u.Scheme != "" && u.Host != ""
-}
-
-func hasURIScheme(rawURL string) bool {
-	u, err := url.Parse(rawURL)
-	return err == nil && u.Scheme != ""
-}
-
-// getBaseURI extracts the base URL from an $id URI, falling back if not valid.
+// Keep the full resource URI. ResolveReference handles directory traversal
+// and needs the filename when only the query changes.
 func getBaseURI(id string) string {
-	if id == "" {
-		return ""
-	}
 	u, err := url.Parse(id)
-	if err != nil {
+	if err != nil || !u.IsAbs() || u.Opaque != "" {
 		return ""
 	}
-	if strings.HasSuffix(u.Path, "/") {
-		return u.String()
-	}
-	u.Path = path.Dir(u.Path)
-	if u.Path == "." {
-		u.Path = "/"
-	}
-	if u.Path != "/" && !strings.HasSuffix(u.Path, "/") {
-		u.Path += "/"
-	}
-	if u.Scheme == "" || u.Host == "" {
-		return ""
-	}
-	return u.String()
+	return id
 }
 
 // splitRef separates a URI into its base URI and anchor parts.

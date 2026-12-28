@@ -3,17 +3,36 @@ package tests
 import (
 	"context"
 	"errors"
+	"io"
 	"log"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/go-json-experiment/json"
+	"encoding/json/v2"
 
 	"github.com/kaptinlin/jsonschema"
 )
+
+// Use snapshots of the official meta-schemas so suite results never depend
+// on json-schema.org availability. Localhost references still use HTTP.
+func newSuiteCompiler() *jsonschema.Compiler {
+	compiler := jsonschema.NewCompiler()
+	files := os.DirFS("testdata/metaschemas")
+	for _, scheme := range []string{"http", "https"} {
+		load := compiler.Loaders[scheme]
+		compiler.RegisterLoader(scheme, func(uri string) (io.ReadCloser, error) {
+			if name, ok := strings.CutPrefix(uri, scheme+"://json-schema.org/"); ok {
+				return files.Open(name + ".json")
+			}
+			return load(uri)
+		})
+	}
+	return compiler
+}
 
 // startTestServer starts an HTTP server for serving remote schemas.
 func startTestServer() *http.Server {
@@ -58,6 +77,20 @@ func contentValidationExclusions() []string {
 func schemaMetaValidationExclusions() []string {
 	return []string{
 		"validate definition against metaschema/invalid definition schema",
+	}
+}
+
+func compileTestSuiteRemotes(t *testing.T, compiler *jsonschema.Compiler, draft string, names ...string) {
+	t.Helper()
+	for _, name := range names {
+		path := filepath.Join("..", "testdata", "JSON-Schema-Test-Suite", "remotes", draft, name)
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("Failed to read remote schema %s: %v", name, err)
+		}
+		if _, err := compiler.Compile(data); err != nil {
+			t.Fatalf("Failed to compile remote schema %s: %v", name, err)
+		}
 	}
 }
 
@@ -120,13 +153,14 @@ func testJSONSchemaTestSuiteWithCompiler(
 			}
 
 			// Initialize the compiler with necessary configurations.
-			compiler := jsonschema.NewCompiler()
+			compiler := newSuiteCompiler()
 			if configure != nil {
 				configure(compiler)
 			}
 
-			// Assert format for optional/format test cases.
-			if strings.Contains(filePath, "optional/format") {
+			// Assert format only for files inside optional/format/. The sibling
+			// optional/format-assertion.json selects assertion through its dialect.
+			if strings.Contains(filepath.ToSlash(filePath), "/optional/format/") {
 				compiler.SetAssertFormat(true)
 			}
 

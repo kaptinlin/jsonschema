@@ -39,9 +39,8 @@ func evaluateProperties(
 		}
 
 		if result != nil {
-			result.SetEvaluationPath(fmt.Sprintf("/properties/%s", propName)).
-				SetSchemaLocation(schema.SchemaLocation(fmt.Sprintf("/properties/%s", propName))).
-				SetInstanceLocation(fmt.Sprintf("/%s", propName))
+			result.setPropertyPaths("/properties", propName)
+			result.SetSchemaLocation(schema.SchemaLocation(result.EvaluationPath))
 
 			results = append(results, result)
 

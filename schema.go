@@ -9,8 +9,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/go-json-experiment/json"
-	"github.com/go-json-experiment/json/jsontext"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
+
 	"github.com/kaptinlin/jsonpointer"
 )
 
@@ -22,15 +23,21 @@ type Schema struct {
 	parent                 *Schema                   // Parent schema for hierarchical resolution.
 	uri                    string                    // Internal schema identifier resolved during compilation.
 	baseURI                string                    // Base URI for resolving relative references within the schema.
+	retrievalURI           string                    // Address used to retrieve the root document before applying its $id.
 	anchors                map[string]*Schema        // Anchors for quick lookup of internal schema references.
 	dynamicAnchors         map[string]*Schema        // Dynamic anchors for more flexible schema references.
 	schemas                map[string]*Schema        // Cache of compiled schemas.
 	compiledStringPattern  *regexp.Regexp            // Cached compiled regular expressions for string patterns.
 	dialect                Dialect                   // JSON Schema dialect selected for this schema resource.
 	rawExtra               map[string]jsontext.Value // Members not bound to a typed field; dialect layer claims known ones, the rest become Extra.
+	legacyAdditionalItems  *Schema                   // Draft 4-2019 additionalItems target retained independently from Items.
+	legacyDependentSchemas map[string]*Schema        // Schema-form dependencies retained under their original pointer path.
+	legacyTupleItems       bool                      // True when the source document uses the legacy array form of items.
 	legacyExclusiveMinimum jsontext.Value            // Raw Draft-04 boolean exclusiveMinimum value.
 	legacyExclusiveMaximum jsontext.Value            // Raw Draft-04 boolean exclusiveMaximum value.
 	disableValidation      bool                      // True when the active metaschema omits validation vocabulary.
+	formatAssertion        bool                      // True when the active metaschema declares Format-Assertion.
+	compiled               bool                      // The graph passed compilation; callers must not mutate it during validation.
 
 	ID     string  `json:"$id,omitempty"`     // Public identifier for the schema.
 	Schema string  `json:"$schema,omitempty"` // URI indicating the specification the schema conforms to.
@@ -75,7 +82,7 @@ type Schema struct {
 
 	// Any validation keywords, see https://json-schema.org/draft/2020-12/json-schema-validation#section-6.1
 	Type  SchemaType  `json:"type,omitempty"`  // Can be a single type or an array of types.
-	Enum  []any       `json:"enum,omitempty"`  // Enumerated values for the property.
+	Enum  []any       `json:"enum,omitzero"`   // Enumerated values for the property.
 	Const *ConstValue `json:"const,omitempty"` // Constant value for the property.
 
 	// Numeric validation keywords, see https://json-schema.org/draft/2020-12/json-schema-validation#section-6.2
@@ -127,22 +134,11 @@ type Schema struct {
 	Extra map[string]any `json:"-"`
 }
 
-// newSchema parses JSON schema data and returns a Schema object.
-func newSchema(jsonSchema []byte, compilers ...*Compiler) (*Schema, error) {
+func parseSchema(jsonSchema []byte) (*Schema, error) {
 	schema := &Schema{}
-
-	// Parse schema
 	if err := json.Unmarshal(jsonSchema, schema); err != nil {
 		return nil, err
 	}
-	var compiler *Compiler
-	if len(compilers) > 0 {
-		compiler = compilers[0]
-	}
-	if err := schema.applyDialects(compiler); err != nil {
-		return nil, err
-	}
-
 	return schema, nil
 }
 
@@ -162,6 +158,9 @@ func (s *Schema) initializeSchemaWithoutReferences(compiler *Compiler, parent *S
 // When resolveRefs is true, references are resolved immediately after nested schema initialization.
 // When resolveRefs is false, reference resolution is deferred (used by CompileBatch).
 func (s *Schema) initializeSchemaCore(compiler *Compiler, parent *Schema, resolveRefs bool) {
+	if s.compiled {
+		return
+	}
 	if compiler != nil {
 		s.compiler = compiler
 	}
@@ -191,8 +190,9 @@ func (s *Schema) initializeSchemaCore(compiler *Compiler, parent *Schema, resolv
 
 	// Initialize nested schemas
 	initializeNestedSchemasCore(s, compiler, resolveRefs)
+	s.compileRegexCaches()
 	if resolveRefs {
-		s.resolveReferences()
+		_ = s.resolveReferences()
 	}
 
 	// Handle PreserveExtra option
@@ -201,34 +201,34 @@ func (s *Schema) initializeSchemaCore(compiler *Compiler, parent *Schema, resolv
 	}
 }
 
+// compileRegexCaches prepares immutable regular-expression state before a
+// compiled schema is published for validation. Invalid expressions are left
+// unset and reported by validateRegexSyntax.
+func (s *Schema) compileRegexCaches() {
+	if s.Pattern != nil {
+		s.compiledStringPattern, _ = regexp.Compile(*s.Pattern)
+	}
+
+	s.compilePatterns()
+}
+
 // resolveBaseURI resolves the base URI for the schema
 func (s *Schema) resolveBaseURI(compiler *Compiler) {
 	parentBaseURI := s.parentBaseURI()
+	if s.parent == nil && s.retrievalURI != "" {
+		parentBaseURI = s.retrievalURI
+	}
 	if parentBaseURI == "" {
 		parentBaseURI = compiler.DefaultBaseURI
 	}
 
-	if s.Ref != "" && s.Dialect().refIgnoresSiblings() {
+	if s.ID == "" || (s.Ref != "" && s.Dialect().refIgnoresSiblings()) {
 		s.baseURI = parentBaseURI
 		return
 	}
 
-	if s.ID != "" {
-		if hasURIScheme(s.ID) {
-			s.uri = s.ID
-			s.baseURI = getBaseURI(s.ID)
-		} else {
-			resolvedURL := resolveRelativeURI(parentBaseURI, s.ID)
-			s.uri = resolvedURL
-			s.baseURI = getBaseURI(resolvedURL)
-		}
-	} else {
-		s.baseURI = parentBaseURI
-	}
-
-	if s.baseURI == "" && s.uri != "" && isValidURI(s.uri) {
-		s.baseURI = getBaseURI(s.uri)
-	}
+	s.uri = resolveRelativeURI(parentBaseURI, s.ID)
+	s.baseURI = getBaseURI(s.uri)
 }
 
 // initializeNestedSchemasCore initializes all nested or related schemas as defined in the structure.
@@ -341,7 +341,10 @@ func (s *Schema) collectRegexErrors(pathTokens []string, visited map[*Schema]boo
 	addSchema(s.UnevaluatedItems, "unevaluatedItems")
 	addSchema(s.PropertyNames, "propertyNames")
 	addSchema(s.ContentSchema, "contentSchema")
-	addSchema(s.Items, "items")
+	if s.Items != s.legacyAdditionalItems {
+		addSchema(s.Items, "items")
+	}
+	addSchema(s.legacyAdditionalItems, "additionalItems")
 	addSchema(s.Contains, "contains")
 	addSchema(s.Not, "not")
 	addSchema(s.If, "if")
@@ -515,52 +518,108 @@ func (s *Schema) MarshalJSON() ([]byte, error) {
 	type Alias Schema
 	alias := (*Alias)(s)
 
-	// Marshal to a map to handle const field manually with deterministic ordering
-	data, err := json.Marshal(alias, json.Deterministic(true))
+	// Preserve raw values while merging const and extension keywords so numeric
+	// tokens are not decoded through float64.
+	data, err := marshalJSON(alias, json.Deterministic(true))
 	if err != nil {
 		return nil, err
 	}
 
-	var result map[string]any
+	var result map[string]jsontext.Value
 	if err := json.Unmarshal(data, &result); err != nil {
 		return nil, err
 	}
 
-	// Handle the const field manually
 	if s.Const != nil {
-		result["const"] = s.Const.Value
+		value, err := marshalJSON(s.Const.Value)
+		if err != nil {
+			return nil, err
+		}
+		result["const"] = value
 	}
 
-	maps.Copy(result, s.Extra)
+	// Direct decoding leaves dialect-specific members unclaimed until compilation.
+	maps.Copy(result, s.rawExtra)
+
+	// Preserve source keyword paths so serialized $ref targets remain addressable.
+	additionalItems := s.legacyAdditionalItems
+	if s.legacyTupleItems {
+		additionalItems = s.Items
+	}
+	if additionalItems != nil {
+		value, ok := result["items"]
+		if !ok || additionalItems != s.Items {
+			value, err = marshalJSON(additionalItems)
+			if err != nil {
+				return nil, err
+			}
+		}
+		result["additionalItems"] = value
+	}
+	if s.legacyTupleItems {
+		value := result["prefixItems"]
+		if len(value) == 0 {
+			value = jsontext.Value("[]")
+		}
+		result["items"] = value
+		delete(result, "prefixItems")
+	}
+	if len(s.legacyDependentSchemas) > 0 {
+		var dependentSchemas map[string]jsontext.Value
+		if value, ok := result["dependentSchemas"]; ok {
+			if err := json.Unmarshal(value, &dependentSchemas); err != nil {
+				return nil, err
+			}
+		}
+
+		dependencies := make(map[string]jsontext.Value, len(s.legacyDependentSchemas))
+		for property, schema := range s.legacyDependentSchemas {
+			value := dependentSchemas[property]
+			if s.DependentSchemas[property] == schema {
+				delete(dependentSchemas, property)
+			} else {
+				value, err = marshalJSON(schema)
+				if err != nil {
+					return nil, err
+				}
+			}
+			dependencies[property] = value
+		}
+		value, err := json.Marshal(dependencies, json.Deterministic(true))
+		if err != nil {
+			return nil, err
+		}
+		result["dependencies"] = value
+		delete(result, "dependentSchemas")
+		if len(dependentSchemas) > 0 {
+			value, err := json.Marshal(dependentSchemas, json.Deterministic(true))
+			if err != nil {
+				return nil, err
+			}
+			result["dependentSchemas"] = value
+		}
+	}
+
+	for name, extra := range s.Extra {
+		value, err := marshalJSON(extra)
+		if err != nil {
+			return nil, err
+		}
+		result[name] = value
+	}
 
 	// Use deterministic marshaling to ensure consistent key ordering
 	// Note: Required and DependentRequired arrays maintain their order from generation/parsing
 	return json.Marshal(result, json.Deterministic(true))
 }
 
-// MarshalJSONTo implements json.MarshalerTo for JSON v2 with proper option support
-func (s *Schema) MarshalJSONTo(enc *jsontext.Encoder, opts json.Options) error {
-	// Ensure deterministic ordering is always enabled
-	opts = json.JoinOptions(opts, json.Deterministic(true))
-
-	if s.Boolean != nil {
-		return json.MarshalEncode(enc, s.Boolean, opts)
-	}
-
-	// Use the existing MarshalJSON method which already handles the const field properly
-	// and then ensure the result is marshaled with the provided options
+// MarshalJSONTo implements json.MarshalerTo.
+func (s *Schema) MarshalJSONTo(enc *jsontext.Encoder) error {
 	data, err := s.MarshalJSON()
 	if err != nil {
 		return err
 	}
-
-	// Parse and re-marshal with deterministic options
-	var result map[string]any
-	if err := json.Unmarshal(data, &result); err != nil {
-		return err
-	}
-
-	return json.MarshalEncode(enc, result, opts)
+	return enc.WriteValue(data)
 }
 
 // UnmarshalJSON handles unmarshaling JSON data into the Schema type.
@@ -580,20 +639,28 @@ func (s *Schema) UnmarshalJSON(data []byte) error {
 	// field, so there is no separate hand-maintained keyword list to drift.
 	type Alias Schema
 	aux := &struct {
+		Ref              *string        `json:"$ref,omitempty"`
+		DynamicRef       *string        `json:"$dynamicRef,omitempty"`
 		Items            jsontext.Value `json:"items,omitempty"`
 		ExclusiveMinimum jsontext.Value `json:"exclusiveMinimum,omitempty"`
 		ExclusiveMaximum jsontext.Value `json:"exclusiveMaximum,omitempty"`
 		// Const is captured as a raw token so "const": null is preserved
 		// (a *ConstValue field would be niled by the decoder, losing IsSet).
 		Const jsontext.Value            `json:"const,omitempty"`
-		Rest  map[string]jsontext.Value `json:",embed"` //nolint:staticcheck // go-json-experiment/json v2 uses embed for fallback fields.
+		Rest  map[string]jsontext.Value `json:",embed"` // encoding/json/v2 uses embed for fallback fields.
 		*Alias
 	}{
 		Alias: (*Alias)(s),
 	}
 
-	if err := json.Unmarshal(data, &aux); err != nil {
+	if err := unmarshalJSON(data, &aux); err != nil {
 		return err
+	}
+	if aux.Ref != nil {
+		s.Ref = normalizeRef(*aux.Ref)
+	}
+	if aux.DynamicRef != nil {
+		s.DynamicRef = normalizeRef(*aux.DynamicRef)
 	}
 	if err := decodeExclusiveBound("exclusiveMinimum", aux.ExclusiveMinimum, &s.ExclusiveMinimum, &s.legacyExclusiveMinimum); err != nil {
 		return err
@@ -601,22 +668,21 @@ func (s *Schema) UnmarshalJSON(data []byte) error {
 	if err := decodeExclusiveBound("exclusiveMaximum", aux.ExclusiveMaximum, &s.ExclusiveMaximum, &s.legacyExclusiveMaximum); err != nil {
 		return err
 	}
-
-	// "items" polymorphism (legacy tuple form vs 2020-12 list form). When items
-	// is an array, the sibling "additionalItems" (legacy) validates the rest;
-	// consume it from Rest so it is not later treated as an extension keyword.
+	// "items" polymorphism (legacy tuple form vs 2020-12 list form). Preserve
+	// the source shape so JSON Pointer resolution can distinguish tuple items
+	// from a schema-valued items keyword after dialect normalization.
 	if len(aux.Items) > 0 {
 		trimmed := bytes.TrimSpace(aux.Items)
-		if len(trimmed) > 0 && trimmed[0] == '[' {
+		s.legacyTupleItems = len(trimmed) > 0 && trimmed[0] == '['
+		if s.legacyTupleItems {
 			if err := json.Unmarshal(aux.Items, &s.PrefixItems); err != nil {
 				return err
 			}
-			if additional, ok := aux.Rest["additionalItems"]; ok {
-				item := &Schema{}
-				if err := json.Unmarshal(additional, item); err != nil {
+			// Tuple syntax also identifies additionalItems during direct decoding.
+			if raw, ok := aux.Rest["additionalItems"]; ok {
+				if err := s.applyLegacyAdditionalItems(raw); err != nil {
 					return err
 				}
-				s.Items = item
 				delete(aux.Rest, "additionalItems")
 			}
 		} else {
@@ -662,16 +728,13 @@ func (sm SchemaMap) MarshalJSON() ([]byte, error) {
 	return json.Marshal(m, json.Deterministic(true))
 }
 
-// MarshalJSONTo implements json.MarshalerTo for JSON v2 with proper option support
-func (sm *SchemaMap) MarshalJSONTo(enc *jsontext.Encoder, opts json.Options) error {
-	// Ensure deterministic ordering is always enabled
-	opts = json.JoinOptions(opts, json.Deterministic(true))
-
+// MarshalJSONTo implements json.MarshalerTo.
+func (sm *SchemaMap) MarshalJSONTo(enc *jsontext.Encoder) error {
 	if sm == nil {
-		return json.MarshalEncode(enc, nil, opts)
+		return json.MarshalEncode(enc, nil, json.Deterministic(true))
 	}
 	m := maps.Clone(map[string]*Schema(*sm))
-	return json.MarshalEncode(enc, m, opts)
+	return json.MarshalEncode(enc, m, json.Deterministic(true))
 }
 
 // UnmarshalJSON ensures that JSON objects are correctly parsed into SchemaMap,
@@ -733,7 +796,7 @@ func (cv *ConstValue) UnmarshalJSON(data []byte) error {
 		return nil
 	}
 
-	return json.Unmarshal(data, &cv.Value)
+	return unmarshalJSON(data, &cv.Value)
 }
 
 // MarshalJSON handles marshaling the ConstValue type back to JSON.
@@ -741,7 +804,7 @@ func (cv ConstValue) MarshalJSON() ([]byte, error) {
 	if cv.Value == nil {
 		return []byte("null"), nil
 	}
-	return json.Marshal(cv.Value)
+	return marshalJSON(cv.Value)
 }
 
 // SetCompiler sets a custom Compiler for the Schema and returns the Schema itself to support method chaining

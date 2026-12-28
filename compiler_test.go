@@ -2,6 +2,7 @@ package jsonschema
 
 import (
 	"bytes"
+	stdjson "encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -11,22 +12,19 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/go-json-experiment/json"
+	"encoding/json/v2"
+
 	"github.com/goccy/go-yaml"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-const (
-	remoteSchemaURL = "https://json-schema.org/draft/2020-12/schema"
-)
-
 func TestDefaultMediaTypeHandlersDecodeAndWrapErrors(t *testing.T) {
 	compiler := NewCompiler()
 
-	jsonValue, err := compiler.MediaTypes["application/json"]([]byte(`{"name":"alice"}`))
+	jsonValue, err := compiler.MediaTypes["application/json"]([]byte(`{"name":"alice","limit":18446744073709551615}`))
 	require.NoError(t, err)
-	assert.Equal(t, map[string]any{"name": "alice"}, jsonValue)
+	assert.Equal(t, map[string]any{"name": "alice", "limit": stdjson.Number("18446744073709551615")}, jsonValue)
 
 	_, err = compiler.MediaTypes["application/json"]([]byte(`{`))
 	require.ErrorIs(t, err, ErrJSONUnmarshal)
@@ -74,6 +72,19 @@ func TestCompileWithID(t *testing.T) {
 	assert.Equal(t, "http://example.com/schema", schema.ID, "Expected $id to be 'http://example.com/schema'")
 }
 
+func TestCompileRejectsQuotedNumericKeywords(t *testing.T) {
+	t.Parallel()
+
+	for _, keyword := range []string{"multipleOf", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum"} {
+		t.Run(keyword, func(t *testing.T) {
+			t.Parallel()
+
+			_, err := NewCompiler().Compile([]byte(fmt.Sprintf(`{"type":"number",%q:"1.25"}`, keyword)))
+			require.Error(t, err)
+		})
+	}
+}
+
 func TestCompileWithIDAddsMissingID(t *testing.T) {
 	compiler := NewCompiler()
 	schemaJSON := `{
@@ -106,31 +117,28 @@ func TestGetSchema(t *testing.T) {
 }
 
 func TestValidateRemoteSchema(t *testing.T) {
-	compiler := NewCompiler()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"$id":"urn:test:remote","type":"integer"}`)
+	}))
+	t.Cleanup(server.Close)
 
-	// Load the meta-schema
-	metaSchema, err := compiler.Schema(remoteSchemaURL)
-	require.NoError(t, err, "Failed to load meta-schema")
-
-	// Ensure that the schema is not nil
-	require.NotNil(t, metaSchema, "Meta-schema is nil")
-
-	// Verify the ID of the retrieved schema
-	expectedID := remoteSchemaURL
-	assert.Equal(t, expectedID, metaSchema.ID, "Expected schema with ID %s", expectedID)
+	schema, err := NewCompiler().Schema(server.URL)
+	require.NoError(t, err)
+	assert.Equal(t, "urn:test:remote", schema.ID)
+	assert.True(t, schema.Validate(1).IsValid())
+	assert.False(t, schema.Validate("text").IsValid())
 }
 
-func TestCompileCache(t *testing.T) {
+func TestCompileRejectsDuplicateDefinition(t *testing.T) {
 	compiler := NewCompiler()
-	schemaJSON := createTestSchemaJSON("http://example.com/schema", map[string]string{"name": "string"}, []string{"name"})
-	_, err := compiler.Compile([]byte(schemaJSON))
-	require.NoError(t, err, "Failed to compile schema")
-
-	// Attempt to compile the same schema again
-	_, err = compiler.Compile([]byte(schemaJSON))
-	require.NoError(t, err, "Failed to compile schema a second time")
-
-	assert.Len(t, compiler.schemas, 1, "Schema should be compiled once and cached")
+	data := []byte(createTestSchemaJSON("http://example.com/schema", map[string]string{"name": "string"}, []string{"name"}))
+	schema, err := compiler.Compile(data)
+	require.NoError(t, err)
+	_, err = compiler.Compile(data)
+	require.ErrorIs(t, err, ErrSchemaConflict)
+	cached, err := compiler.Schema("http://example.com/schema")
+	require.NoError(t, err)
+	require.Same(t, schema, cached)
 }
 
 func TestResolveReferences(t *testing.T) {
@@ -150,21 +158,6 @@ func TestResolveReferences(t *testing.T) {
 
 	_, err = compiler.Compile([]byte(refSchemaJSON))
 	require.NoError(t, err, "Failed to resolve reference")
-}
-
-func TestCompileClonesWaitingSchemasBeforeClearingQueue(t *testing.T) {
-	compiler := NewCompiler()
-
-	waiting := []*Schema{{ID: "one"}, {ID: "two"}}
-	compiler.unresolvedRefs["http://example.com/base"] = waiting
-
-	_, err := compiler.Compile([]byte(`{"$id":"http://example.com/base","type":"object"}`))
-	require.NoError(t, err)
-
-	require.Empty(t, compiler.unresolvedRefs["http://example.com/base"])
-	require.Len(t, waiting, 2)
-	assert.Equal(t, "one", waiting[0].ID)
-	assert.Equal(t, "two", waiting[1].ID)
 }
 
 func TestResolveReferencesCorrectly(t *testing.T) {
@@ -211,94 +204,27 @@ func TestResolveReferencesCorrectly(t *testing.T) {
 	assert.Same(t, baseSchema, userInfoProp.ResolvedRef, "ResolvedRef for userInfo does not match the base schema")
 }
 
-func TestCompileReresolvesDelayedRelativeReferenceWithFragment(t *testing.T) {
-	compiler := NewCompiler().SetDefaultBaseURI("http://example.com/schemas/")
-
-	schema, err := compiler.Compile([]byte(`{
-		"$id": "root.json",
-		"type": "object",
-		"properties": {
-			"child": {"$ref": "defs.json#/$defs/positive"}
-		}
-	}`))
-	require.NoError(t, err)
-
-	result := schema.Validate(map[string]any{"child": 0})
-	assert.True(t, result.IsValid(), "unresolved references are ignored until their target schema is compiled")
-
-	_, err = compiler.Compile([]byte(`{
-		"$id": "defs.json",
-		"$defs": {
-			"positive": {"type": "integer", "minimum": 1}
-		}
-	}`))
-	require.NoError(t, err)
-
-	result = schema.Validate(map[string]any{"child": 0})
-	assert.False(t, result.IsValid(), "compiling the resolved target schema should re-resolve the waiting relative reference")
-	assert.Contains(t, result.DetailedErrors(), "/child/minimum")
-}
-
-func TestCompileReresolvesDelayedReferenceInsideDependentSchemas(t *testing.T) {
-	compiler := NewCompiler().SetDefaultBaseURI("http://example.com/schemas/")
-
-	schema, err := compiler.Compile([]byte(`{
-		"$id": "root.json",
-		"type": "object",
-		"dependentSchemas": {
-			"credit_card": {
-				"properties": {
-					"billing_code": {"$ref": "defs.json#/$defs/positive"}
-				}
-			}
-		}
-	}`))
-	require.NoError(t, err)
-
-	result := schema.Validate(map[string]any{"credit_card": "4111", "billing_code": 0})
-	assert.True(t, result.IsValid(), "unresolved nested references are ignored until their target schema is compiled")
-
-	_, err = compiler.Compile([]byte(`{
-		"$id": "defs.json",
-		"$defs": {
-			"positive": {"type": "integer", "minimum": 1}
-		}
-	}`))
-	require.NoError(t, err)
-
-	result = schema.Validate(map[string]any{"credit_card": "4111", "billing_code": 0})
-	assert.False(t, result.IsValid(), "dependentSchemas should re-resolve delayed nested references")
-	assert.Contains(t, result.DetailedErrors(), "/credit_card/billing_code/minimum")
-}
-
-func TestCompileReresolvesDelayedConditionalReferenceWithFragment(t *testing.T) {
-	compiler := NewCompiler().SetDefaultBaseURI("http://example.com/schemas/")
-
-	schema, err := compiler.Compile([]byte(`{
-		"$id": "root.json",
-		"if": {"properties": {"kind": {"const": "positive"}}},
-		"then": {"$ref": "defs.json#/$defs/positiveValue"}
-	}`))
-	require.NoError(t, err)
-
-	instance := map[string]any{"kind": "positive", "value": 0}
-	result := schema.Validate(instance)
-	assert.True(t, result.IsValid(), "unresolved conditional references are ignored until their target schema is compiled")
-
-	_, err = compiler.Compile([]byte(`{
-		"$id": "defs.json",
-		"$defs": {
-			"positiveValue": {
-				"type": "object",
-				"properties": {"value": {"type": "integer", "minimum": 1}}
-			}
-		}
-	}`))
-	require.NoError(t, err)
-
-	result = schema.Validate(instance)
-	assert.False(t, result.IsValid(), "compiling the resolved target schema should re-resolve refs under conditional schemas")
-	assert.Contains(t, result.DetailedErrors(), "/value/minimum")
+func TestCompileReferencesRequireReadyDependencies(t *testing.T) {
+	for name, keywords := range map[string]string{
+		"property":    `"properties":{"value":{"$ref":"defs.json#/$defs/positive"}}`,
+		"dependency":  `"dependentSchemas":{"value":{"properties":{"value":{"$ref":"defs.json#/$defs/positive"}}}}`,
+		"conditional": `"if":{"required":["value"]},"then":{"properties":{"value":{"$ref":"defs.json#/$defs/positive"}}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := NewCompiler().SetDefaultBaseURI("https://example.com/schemas/")
+			c.RegisterLoader("https", func(string) (io.ReadCloser, error) { return nil, ErrNoLoaderRegistered })
+			data := fmt.Appendf(nil, `{"$id":"root.json",%s}`, keywords)
+			schema, err := c.Compile(data)
+			require.ErrorIs(t, err, ErrReferenceResolution)
+			require.Nil(t, schema)
+			_, err = c.Compile([]byte(`{"$id":"defs.json","$defs":{"positive":{"type":"integer","minimum":1}}}`))
+			require.NoError(t, err)
+			schema, err = c.Compile(data)
+			require.NoError(t, err)
+			require.False(t, schema.ValidateMap(map[string]any{"value": 0}).IsValid())
+			require.True(t, schema.ValidateMap(map[string]any{"value": 1}).IsValid())
+		})
+	}
 }
 
 func TestSetDefaultBaseURI(t *testing.T) {
@@ -516,10 +442,21 @@ func TestWithDecoderJSON(t *testing.T) {
 	// Verify the result
 	expectedValue := "value"
 	assert.Equal(t, expectedValue, result["test"], "Expected decoded result to be %s", expectedValue)
+
+	schema, err := compiler.Compile([]byte(`{"type":"object","required":["test"]}`))
+	require.NoError(t, err)
+	assert.True(t, schema.ValidateJSON(inputJSON).IsValid(), "custom decoder should be used by ValidateJSON")
+
+	mediaValue, err := compiler.MediaTypes["application/json"](inputJSON)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]any{"test": "value"}, mediaValue)
+
+	var unmarshaled map[string]string
+	require.NoError(t, schema.Unmarshal(&unmarshaled, inputJSON))
+	assert.Equal(t, map[string]string{"test": "value"}, unmarshaled)
 }
 
-// TestSchemaReferenceOrdering tests that schema references work correctly regardless
-// of compilation order - parent schema can be compiled before referenced child schema
+// TestSchemaReferenceOrdering uses one batch for mutually available resources.
 func TestSchemaReferenceOrdering(t *testing.T) {
 	compiler := NewCompiler()
 
@@ -538,12 +475,12 @@ func TestSchemaReferenceOrdering(t *testing.T) {
 		}
 	}`)
 
-	// Compile parent first, then child - this should now work correctly
-	parentCompiledSchema, err := compiler.Compile(parentSchema)
-	require.NoError(t, err, "Failed to compile parent schema")
-
-	_, err = compiler.Compile(childSchema)
-	require.NoError(t, err, "Failed to compile child schema")
+	compiled, err := compiler.CompileBatch(map[string][]byte{
+		"urn:test:parent":          parentSchema,
+		"http://example.com/child": childSchema,
+	})
+	require.NoError(t, err)
+	parentCompiledSchema := compiled["urn:test:parent"]
 
 	// Verify that reference is now resolved
 	require.NotNil(t, parentCompiledSchema.Properties, "Properties should not be nil")
@@ -828,7 +765,7 @@ func TestNestedRegexValidation(t *testing.T) {
 		var regexErr *RegexPatternError
 		require.ErrorAs(t, err, &regexErr)
 		assert.Equal(t, "pattern", regexErr.Keyword)
-		assert.Equal(t, "#/properties/spec/$ref/properties/appId/pattern", regexErr.Location)
+		assert.Equal(t, "#/$defs/Spec/properties/appId/pattern", regexErr.Location)
 		assert.Equal(t, "^(?!x).*$", regexErr.Pattern)
 	})
 
@@ -862,7 +799,7 @@ func TestNestedRegexValidation(t *testing.T) {
 		var regexErr *RegexPatternError
 		require.ErrorAs(t, err, &regexErr)
 		assert.Equal(t, "pattern", regexErr.Keyword)
-		assert.Equal(t, "#/properties/metadata/$ref/properties/id/pattern", regexErr.Location)
+		assert.Equal(t, "#/$defs/ManifestMetadata/properties/id/pattern", regexErr.Location)
 		assert.Equal(t, "(?!invalid).*", regexErr.Pattern)
 	})
 

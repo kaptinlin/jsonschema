@@ -2,7 +2,6 @@ package jsonschema
 
 import (
 	"fmt"
-	"maps"
 	"strconv"
 	"strings"
 )
@@ -21,15 +20,9 @@ import (
 //
 // Reference: https://json-schema.org/draft/2020-12/json-schema-core#name-unevaluateditems
 func evaluateUnevaluatedItems(
-	schema *Schema, data any, _ map[string]bool,
+	schema *Schema, items []any, _ map[string]bool,
 	evaluatedItems map[int]bool, dynamicScope *DynamicScope,
 ) ([]*EvaluationResult, *EvaluationError) {
-	items, ok := data.([]any)
-	if !ok {
-		return nil, nil // If data is not an array, then skip the array-specific validations.
-	}
-
-	// If UnevaluatedItems is not set, all items are considered evaluated
 	if schema.UnevaluatedItems == nil {
 		return nil, nil
 	}
@@ -64,7 +57,7 @@ func evaluateUnevaluatedItems(
 	// Evaluate unevaluated items
 	for i, item := range items {
 		if _, evaluated := evaluatedItems[i]; !evaluated {
-			result, _, evaluatedMap := schema.UnevaluatedItems.evaluate(item, dynamicScope)
+			result, _, _ := schema.UnevaluatedItems.evaluate(item, dynamicScope)
 			if result != nil {
 				result.SetEvaluationPath(fmt.Sprintf("/unevaluatedItems/%d", i)).
 					SetSchemaLocation(schema.SchemaLocation(fmt.Sprintf("/unevaluatedItems/%d", i))).
@@ -77,8 +70,6 @@ func evaluateUnevaluatedItems(
 					invalidIndexes = append(invalidIndexes, strconv.Itoa(i))
 				}
 			}
-			// Merge evaluation states
-			maps.Copy(evaluatedItems, evaluatedMap)
 		}
 	}
 

@@ -1,7 +1,13 @@
 package jsonschema
 
 import (
+	stdjson "encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"net"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -287,9 +293,67 @@ func TestUnmarshalToMap(t *testing.T) {
 	err = schema.Unmarshal(&result, []byte(input))
 	require.NoError(t, err)
 
-	assert.Equal(t, float64(1), result["id"]) // JSON numbers are float64
+	assert.Equal(t, stdjson.Number("1"), result["id"])
 	assert.Equal(t, "Anonymous", result["name"])
 	assert.Equal(t, true, result["active"])
+}
+
+func TestUnmarshalJSONNumberRespectsDestinationTypes(t *testing.T) {
+	schema := Object()
+
+	t.Run("JSON number scalar", func(t *testing.T) {
+		var dst stdjson.Number
+		require.NoError(t, schema.Unmarshal(&dst, []byte(`123`)))
+		assert.Equal(t, stdjson.Number("123"), dst)
+	})
+
+	t.Run("JSON number map value", func(t *testing.T) {
+		var dst map[string]stdjson.Number
+		require.NoError(t, schema.Unmarshal(&dst, []byte(`{"value":123}`)))
+		assert.Equal(t, map[string]stdjson.Number{"value": "123"}, dst)
+	})
+
+	t.Run("JSON number rejects string", func(t *testing.T) {
+		var dst stdjson.Number
+		assert.Error(t, schema.Unmarshal(&dst, []byte(`"123"`)))
+	})
+
+	t.Run("numeric struct field", func(t *testing.T) {
+		var dst struct {
+			Value int `json:"value"`
+		}
+		require.NoError(t, schema.Unmarshal(&dst, []byte(`{"value":123}`)))
+		assert.Equal(t, 123, dst.Value)
+	})
+
+	t.Run("string struct field", func(t *testing.T) {
+		var dst struct {
+			Value string `json:"value"`
+		}
+		assert.Error(t, schema.Unmarshal(&dst, []byte(`{"value":123}`)))
+	})
+
+	t.Run("string pointer field", func(t *testing.T) {
+		var dst struct {
+			Value *string `json:"value"`
+		}
+		assert.Error(t, schema.Unmarshal(&dst, []byte(`{"value":123}`)))
+	})
+
+	t.Run("numeric map value", func(t *testing.T) {
+		var dst map[string]int
+		var err error
+		require.NotPanics(t, func() {
+			err = schema.Unmarshal(&dst, []byte(`{"value":123}`))
+		})
+		require.NoError(t, err)
+		assert.Equal(t, map[string]int{"value": 123}, dst)
+	})
+
+	t.Run("string map value", func(t *testing.T) {
+		var dst map[string]string
+		assert.Error(t, schema.Unmarshal(&dst, []byte(`{"value":123}`)))
+	})
 }
 
 // TestUnmarshalWithoutValidation tests that unmarshal works without validation
@@ -1622,4 +1686,311 @@ func TestPointerFieldsWithDefaults(t *testing.T) {
 			assert.Equal(t, tt.wantKey5, *config.Key5, "Key5 should have default value")
 		})
 	}
+}
+
+// TestUnmarshalEmbeddedStructs tests that promoted fields of embedded structs are set
+func TestUnmarshalEmbeddedStructs(t *testing.T) {
+	type Base struct {
+		ID   string `json:"id"`
+		Kind string `json:"kind"`
+	}
+	type Audit struct {
+		CreatedBy string `json:"created_by"`
+	}
+	type Record struct {
+		Base
+		*Audit
+		Name string `json:"name"`
+	}
+
+	compiler := NewCompiler()
+	schema, err := compiler.Compile([]byte(`{
+		"type": "object",
+		"properties": {
+			"id": {"type": "string"},
+			"kind": {"type": "string", "default": "user"},
+			"created_by": {"type": "string"},
+			"name": {"type": "string"}
+		}
+	}`))
+	require.NoError(t, err)
+
+	var result Record
+	err = schema.Unmarshal(&result, []byte(`{"id": "abc", "created_by": "admin", "name": "record"}`))
+	require.NoError(t, err)
+
+	assert.Equal(t, "abc", result.ID)
+	assert.Equal(t, "user", result.Kind)
+	require.NotNil(t, result.Audit)
+	assert.Equal(t, "admin", result.CreatedBy)
+	assert.Equal(t, "record", result.Name)
+
+	var withoutAudit Record
+	err = schema.Unmarshal(&withoutAudit, []byte(`{"id": "abc"}`))
+	require.NoError(t, err)
+	assert.Nil(t, withoutAudit.Audit)
+}
+
+func TestUnmarshalUnexportedEmbeddedPointer(t *testing.T) {
+	type base struct {
+		ID string `json:"id"`
+	}
+	type record struct{ *base }
+
+	schema := compileTestSchema(t, `{"properties":{"id":{"default":"fallback"}}}`)
+	for _, tc := range []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{"explicit value", `{"id":"abc"}`, "abc"},
+		{"schema default", `{}`, "fallback"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out record
+			err := schema.Unmarshal(&out, []byte(tc.input))
+			require.ErrorIs(t, err, ErrFieldAssignment)
+			assert.ErrorContains(t, err, "field 'id'")
+			assert.Nil(t, out.base)
+
+			out.base = &base{}
+			require.NoError(t, schema.Unmarshal(&out, []byte(tc.input)))
+			assert.Equal(t, tc.want, out.ID)
+		})
+	}
+}
+
+type textLevel string
+
+func (l *textLevel) UnmarshalText(text []byte) error {
+	switch string(text) {
+	case "LOW", "HIGH":
+		*l = textLevel(strings.ToLower(string(text)))
+		return nil
+	default:
+		return fmt.Errorf("unknown level %q", text)
+	}
+}
+
+type plainName string
+
+type codecFields struct {
+	Bytes    []byte             `json:"bytes,omitempty"`
+	BytesPtr *[]byte            `json:"bytesPtr,omitempty"`
+	List     [][]byte           `json:"list,omitempty"`
+	IP       net.IP             `json:"ip,omitempty"`
+	Raw      stdjson.RawMessage `json:"raw,omitempty"`
+	Level    textLevel          `json:"level,omitempty"`
+	LevelPtr *textLevel         `json:"levelPtr,omitempty"`
+	Text     string             `json:"text,omitempty"`
+	TextPtr  *string            `json:"textPtr,omitempty"`
+	Name     plainName          `json:"name,omitempty"`
+	NamePtr  *plainName         `json:"namePtr,omitempty"`
+	When     time.Time          `json:"when,omitzero"`
+	WhenPtr  *time.Time         `json:"whenPtr,omitempty"`
+	Timeout  time.Duration      `json:"timeout,omitzero"`
+}
+
+func TestUnmarshalStringsUseCodec(t *testing.T) {
+	when := time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
+	tests := []struct {
+		name string
+		src  any
+		want codecFields
+	}{
+		{"bytes", []byte(`{"bytes":"aGVsbG8="}`), codecFields{Bytes: []byte("hello")}},
+		{"pointer to bytes", []byte(`{"bytesPtr":"aGVsbG8="}`), codecFields{BytesPtr: new([]byte("hello"))}},
+		{"slice of bytes", []byte(`{"list":["aGVsbG8="]}`), codecFields{List: [][]byte{[]byte("hello")}}},
+		{"bytes from struct", codecFields{Bytes: []byte("hello")}, codecFields{Bytes: []byte("hello")}},
+		{"IP", []byte(`{"ip":"10.0.0.1"}`), codecFields{IP: net.ParseIP("10.0.0.1")}},
+		{"raw message", []byte(`{"raw":"hi"}`), codecFields{Raw: stdjson.RawMessage(`"hi"`)}},
+		{"text unmarshaler", []byte(`{"level":"HIGH"}`), codecFields{Level: "high"}},
+		{"pointer to text unmarshaler", []byte(`{"levelPtr":"HIGH"}`), codecFields{LevelPtr: new(textLevel("high"))}},
+		{"named string", []byte(`{"name":"bob","namePtr":"amy"}`), codecFields{Name: "bob", NamePtr: new(plainName("amy"))}},
+		{"string from named string", map[string]any{"text": plainName("bob")}, codecFields{Text: "bob"}},
+		{"string from bytes", map[string]any{"text": []byte("bob")}, codecFields{Text: "bob"}},
+		{"time", []byte(`{"when":"2026-05-01","whenPtr":"2026-05-01"}`), codecFields{When: when, WhenPtr: &when}},
+		{"duration from int", map[string]any{"timeout": 5}, codecFields{Timeout: 5}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var got codecFields
+			require.NoError(t, Object().Unmarshal(&got, tt.src))
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestUnmarshalStringsUseCodecErrors(t *testing.T) {
+	tests := []struct {
+		name string
+		src  map[string]any
+	}{
+		{"invalid base64", map[string]any{"bytes": "%%"}},
+		{"rejected text", map[string]any{"level": "MEDIUM"}},
+		{"rejected text behind pointer", map[string]any{"levelPtr": "MEDIUM"}},
+		{"integer into string", map[string]any{"text": 65}},
+		{"integer into string pointer", map[string]any{"textPtr": 65}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var got codecFields
+			require.ErrorIs(t, Object().Unmarshal(&got, tt.src), ErrTypeConversion)
+		})
+	}
+}
+
+func TestUnmarshalStringDefaultsUseCodec(t *testing.T) {
+	schema := Object(
+		Prop("bytes", String(Default("aGVsbG8="))),
+		Prop("ip", String(Default("10.0.0.1"))),
+		Prop("levelPtr", String(Default("HIGH"))),
+		Prop("name", String(Default("bob"))),
+		Prop("when", String(Default("2026-05-01"))),
+	)
+	var got codecFields
+	require.NoError(t, schema.Unmarshal(&got, map[string]any{}))
+	assert.Equal(t, codecFields{
+		Bytes:    []byte("hello"),
+		IP:       net.ParseIP("10.0.0.1"),
+		LevelPtr: new(textLevel("high")),
+		Name:     "bob",
+		When:     time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC),
+	}, got)
+}
+
+func TestUnmarshalReplacesStringPointer(t *testing.T) {
+	text := "before"
+	got := codecFields{TextPtr: &text}
+	require.NoError(t, Object().Unmarshal(&got, []byte(`{"textPtr":"after"}`)))
+	assert.Equal(t, "after", *got.TextPtr)
+	assert.Equal(t, "before", text)
+}
+
+func TestUnmarshalDoesNotRetryRejectedSliceElements(t *testing.T) {
+	rejected := errors.New("rejected by decoder")
+	calls := 0
+	compiler := NewCompiler().WithDecoderJSON(func(data []byte, dst any) error {
+		if _, ok := dst.(*textLevel); ok {
+			calls++
+			if calls == 1 {
+				return rejected
+			}
+		}
+		return stdjson.Unmarshal(data, dst)
+	})
+	schema, err := compiler.Compile([]byte(`{}`))
+	require.NoError(t, err)
+	var dst struct {
+		Levels []textLevel `json:"levels"`
+	}
+	err = schema.Unmarshal(&dst, []byte(`{"levels":["HIGH"]}`))
+	assert.ErrorIs(t, err, rejected)
+	assert.ErrorIs(t, err, ErrTypeConversion)
+	assert.Equal(t, 1, calls)
+	assert.Nil(t, dst.Levels)
+}
+
+func TestUnmarshalSliceOfArrays(t *testing.T) {
+	var dst struct {
+		Points [][2]int `json:"points"`
+	}
+	require.NoError(t, Object().Unmarshal(&dst, []byte(`{"points":[[1,2]]}`)))
+	assert.Equal(t, [][2]int{{1, 2}}, dst.Points)
+}
+
+type numberFields struct {
+	I8    int8          `json:"i8,omitempty"`
+	I8Ptr *int8         `json:"i8Ptr,omitempty"`
+	I8s   []int8        `json:"i8s,omitempty"`
+	I64   int64         `json:"i64,omitempty"`
+	U8    uint8         `json:"u8,omitempty"`
+	U64   uint64        `json:"u64,omitempty"`
+	F32   float32       `json:"f32,omitempty"`
+	F64   float64       `json:"f64,omitempty"`
+	Wait  time.Duration `json:"wait,omitzero"`
+}
+
+func TestUnmarshalNumbersThatFit(t *testing.T) {
+	tests := []struct {
+		name string
+		src  map[string]any
+		want numberFields
+	}{
+		{"int8 limits", map[string]any{"i8": -128, "i8Ptr": 127, "i8s": []any{uint(127), -128.0}}, numberFields{I8: -128, I8Ptr: new(int8(127)), I8s: []int8{127, -128}}},
+		{"int64 limits", map[string]any{"i64": -0x1p63, "u64": uint64(math.MaxUint64)}, numberFields{I64: math.MinInt64, U64: math.MaxUint64}},
+		{"uint from int and float", map[string]any{"u8": 255, "u64": 0x1p63}, numberFields{U8: 255, U64: 1 << 63}},
+		{"rounded float", map[string]any{"f32": 0.1, "f64": int64(1<<53 + 1)}, numberFields{F32: 0.1, F64: 1 << 53}},
+		{"float32 maximum rounded", map[string]any{"f32": 3.4028235e38}, numberFields{F32: math.MaxFloat32}},
+		{"float32 minimum rounded", map[string]any{"f32": -3.4028235e38}, numberFields{F32: -math.MaxFloat32}},
+		{"duration", map[string]any{"wait": 5.0}, numberFields{Wait: 5}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var got numberFields
+			require.NoError(t, Object().Unmarshal(&got, tt.src))
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestUnmarshalNumbersThatDoNotFit(t *testing.T) {
+	tests := []struct {
+		name  string
+		field string
+		value any
+	}{
+		{"int overflow", "i8", 300},
+		{"int overflow behind pointer", "i8Ptr", 300},
+		{"int overflow in slice", "i8s", []any{1, 300}},
+		{"uint into int", "i64", uint64(math.MaxUint64)},
+		{"float into int", "i64", 0x1p63},
+		{"float32 into int", "i64", float32(0x1p63)},
+		{"NaN into int", "i64", math.NaN()},
+		{"infinity into uint", "u64", math.Inf(1)},
+		{"duration into int", "i8", 300 * time.Nanosecond},
+		{"fraction into int", "i64", 3.9},
+		{"negative int into uint", "u64", -1},
+		{"smallest int into uint", "u8", int64(math.MinInt64)},
+		{"int overflow of uint", "u8", 256},
+		{"uint overflow of int8", "i8", uint(128)},
+		{"uint overflow", "u8", uint(256)},
+		{"negative float into uint", "u64", -1.0},
+		{"float into uint", "u64", 0x1p64},
+		{"fraction into uint", "u8", 0.5},
+		{"float32 overflow", "f32", 1e300},
+		{"fraction into duration", "wait", 1.5},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var got numberFields
+			err := Object().Unmarshal(&got, map[string]any{tt.field: tt.value})
+			require.ErrorIs(t, err, ErrTypeConversion)
+			assert.Equal(t, numberFields{}, got)
+		})
+	}
+}
+
+func TestUnmarshalNumberOverflowWithCustomDecoder(t *testing.T) {
+	compiler := NewCompiler().WithDecoderJSON(stdjson.Unmarshal)
+	schema, err := compiler.Compile([]byte(`{}`))
+	require.NoError(t, err)
+
+	var got numberFields
+	require.ErrorIs(t, schema.Unmarshal(&got, []byte(`{"i8":300}`)), ErrTypeConversion)
+	require.NoError(t, schema.Unmarshal(&got, []byte(`{"i8":100}`)))
+	assert.Equal(t, int8(100), got.I8)
+}
+
+func TestUnmarshalNumberOverflowInDefault(t *testing.T) {
+	schema := Object(Prop("i8", Integer(Default(300))))
+	got := numberFields{I8: 10}
+	err := schema.Unmarshal(&got, map[string]any{})
+	require.ErrorIs(t, err, ErrTypeConversion)
+	assert.ErrorIs(t, err, ErrFieldAssignment)
+	assert.Equal(t, int8(10), got.I8)
 }

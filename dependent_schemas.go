@@ -15,28 +15,19 @@ import (
 //
 // Reference: https://json-schema.org/draft/2020-12/json-schema-core#name-dependentschemas
 func evaluateDependentSchemas(
-	schema *Schema, instance any, evaluatedProps map[string]bool,
+	schema *Schema, instance any, object map[string]any, evaluatedProps map[string]bool,
 	evaluatedItems map[int]bool, dynamicScope *DynamicScope,
 ) ([]*EvaluationResult, *EvaluationError) {
-	if len(schema.DependentSchemas) == 0 {
-		return nil, nil // No dependentSchemas constraints to validate against.
-	}
-
-	object, ok := instance.(map[string]any)
-	if !ok {
-		return nil, nil // instance is not an object, dependentSchemas do not apply.
-	}
 	var invalidProperties []string
 	var results []*EvaluationResult
 
 	for propName, depSchema := range schema.DependentSchemas {
 		if _, exists := object[propName]; exists {
 			if depSchema != nil {
-				result, schemaEvaluatedProps, schemaEvaluatedItems := depSchema.evaluate(object, dynamicScope)
+				result, schemaEvaluatedProps, schemaEvaluatedItems := depSchema.evaluate(instance, dynamicScope)
 				if result != nil {
-					result.SetEvaluationPath(fmt.Sprintf("/dependentSchemas/%s", propName)).
-						SetSchemaLocation(schema.SchemaLocation(fmt.Sprintf("/dependentSchemas/%s", propName))).
-						SetInstanceLocation(fmt.Sprintf("/%s", propName))
+					result.setPropertyPaths("/dependentSchemas", propName)
+					result.SetSchemaLocation(schema.SchemaLocation(result.EvaluationPath))
 				}
 
 				results = append(results, result)

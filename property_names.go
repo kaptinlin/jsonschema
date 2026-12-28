@@ -29,9 +29,8 @@ func evaluatePropertyNames(schema *Schema, object map[string]any, _ map[string]b
 		result, _, _ := schema.PropertyNames.evaluate(propName, dynamicScope)
 
 		if result != nil {
-			result.SetEvaluationPath(fmt.Sprintf("/propertyNames/%s", propName)).
-				SetSchemaLocation(schema.SchemaLocation(fmt.Sprintf("/propertyNames/%s", propName))).
-				SetInstanceLocation(fmt.Sprintf("/%s", propName))
+			result.setPropertyPaths("/propertyNames", propName)
+			result.SetSchemaLocation(schema.SchemaLocation("/propertyNames"))
 		}
 
 		results = append(results, result)

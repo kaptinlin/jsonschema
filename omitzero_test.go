@@ -4,7 +4,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/go-json-experiment/json"
+	"encoding/json/v2"
+
 	"github.com/stretchr/testify/require"
 )
 
@@ -150,6 +151,15 @@ func TestOmitZeroOneOfScenario(t *testing.T) {
 		result := schema.ValidateStruct(job)
 		require.True(t, result.IsValid(), "Uses job should validate correctly")
 	})
+}
+
+func TestOmitZeroNilPointerWithIsZero(t *testing.T) {
+	type event struct {
+		When *time.Time `json:"when,omitzero"`
+	}
+	schema := compileTestSchema(t, `{"unevaluatedProperties":false}`)
+	require.True(t, schema.ValidateStruct(event{}).IsValid())
+	require.False(t, schema.ValidateStruct(event{When: new(time.Unix(1, 0))}).IsValid())
 }
 
 func TestOmitZeroCustomIsZero(t *testing.T) {

@@ -4,8 +4,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/go-json-experiment/json"
-	"github.com/go-json-experiment/json/jsontext"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 )
 
 // =============================================================================
@@ -909,5 +909,174 @@ func BenchmarkMapValidation(b *testing.B) {
 	b.ResetTimer()
 	for b.Loop() {
 		_ = schema.Validate(data)
+	}
+}
+
+type embeddedBase struct {
+	ID   string `json:"id"`
+	Kind string `json:"kind,omitempty"`
+}
+
+type EmbeddedAudit struct {
+	CreatedBy string `json:"created_by"`
+}
+
+type embeddingRecord struct {
+	embeddedBase
+	*EmbeddedAudit
+	Name string `json:"name"`
+}
+
+type shadowingRecord struct {
+	embeddedBase
+	Kind  int           `json:"kind"`
+	Audit EmbeddedAudit `json:"audit"`
+}
+
+// TestEmbeddedStructFields validates that fields of embedded structs are promoted like encoding/json does
+func TestEmbeddedStructFields(t *testing.T) {
+	schema := compileTestSchema(t, `{
+		"type": "object",
+		"properties": {
+			"id": {"type": "string", "minLength": 3},
+			"kind": {"type": "string"},
+			"created_by": {"type": "string"},
+			"name": {"type": "string"}
+		},
+		"required": ["id", "name"],
+		"additionalProperties": false
+	}`)
+
+	t.Run("promoted fields are validated", func(t *testing.T) {
+		valid := embeddingRecord{
+			embeddedBase:  embeddedBase{ID: "abc", Kind: "user"},
+			EmbeddedAudit: &EmbeddedAudit{CreatedBy: "admin"},
+			Name:          "record",
+		}
+		if result := schema.Validate(valid); !result.IsValid() {
+			details, _ := json.Marshal(result.ToList(false), jsontext.WithIndent("  "))
+			t.Errorf("Expected embedded fields to be found: %s", string(details))
+		}
+
+		invalid := embeddingRecord{embeddedBase: embeddedBase{ID: "ab"}, Name: "record"}
+		result := schema.Validate(invalid)
+		if result.IsValid() {
+			t.Fatal("Expected promoted id to fail minLength")
+		}
+		if _, ok := result.Errors["properties"]; !ok {
+			t.Errorf("Expected a properties error, got %v", result.Errors)
+		}
+	})
+
+	t.Run("nil embedded pointer omits its fields", func(t *testing.T) {
+		data := embeddingRecord{embeddedBase: embeddedBase{ID: "abc"}, Name: "record"}
+		if result := schema.Validate(data); !result.IsValid() {
+			details, _ := json.Marshal(result.ToList(false), jsontext.WithIndent("  "))
+			t.Errorf("Expected nil embedded pointer to be skipped: %s", string(details))
+		}
+	})
+
+	t.Run("missing promoted required field", func(t *testing.T) {
+		result := schema.Validate(embeddingRecord{Name: "record"})
+		if result.IsValid() {
+			t.Fatal("Expected empty promoted id to be reported as missing")
+		}
+		if _, ok := result.Errors["required"]; !ok {
+			t.Errorf("Expected a required error, got %v", result.Errors)
+		}
+	})
+
+	t.Run("outer field hides embedded field", func(t *testing.T) {
+		shadowSchema := compileTestSchema(t, `{
+			"type": "object",
+			"properties": {
+				"id": {"type": "string"},
+				"kind": {"type": "integer"},
+				"audit": {"type": "object", "required": ["created_by"]}
+			},
+			"additionalProperties": false
+		}`)
+		data := shadowingRecord{
+			embeddedBase: embeddedBase{ID: "abc", Kind: "ignored"},
+			Kind:         7,
+			Audit:        EmbeddedAudit{CreatedBy: "admin"},
+		}
+		if result := shadowSchema.Validate(data); !result.IsValid() {
+			details, _ := json.Marshal(result.ToList(false), jsontext.WithIndent("  "))
+			t.Errorf("Expected outer kind and tagged audit field to win: %s", string(details))
+		}
+	})
+}
+
+func TestValidateStructSkipsNamedUnexportedEmbed(t *testing.T) {
+	type clock = time.Time
+	type record struct {
+		clock `json:"clock"`
+		Name  string `json:"name"`
+	}
+
+	schema := compileTestSchema(t, `{
+		"properties": {"clock": {"type": "string"}},
+		"additionalProperties": false,
+		"patternProperties": {"^name$": {"type": "string"}}
+	}`)
+	value := record{clock: time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC), Name: "example"}
+	if !schema.ValidateStruct(value).IsValid() || !schema.Validate(value).IsValid() {
+		t.Fatal("reflection validation must skip the named unexported field")
+	}
+}
+
+func TestStructFieldPromotionConflicts(t *testing.T) {
+	type Leaf struct {
+		ID string `json:"id"`
+	}
+	type Branch struct{ *Leaf }
+	type Left struct{ Branch }
+	type Right struct{ Branch }
+	type Repeated struct {
+		Left
+		Right
+	}
+	type Plain struct{ Label int }
+	type Tagged struct {
+		Text string `json:"Label"`
+	}
+	type TaggedWinner struct {
+		Plain
+		Tagged
+	}
+	type ShallowWinner struct {
+		TaggedWinner
+		Label int
+	}
+
+	for _, tc := range []struct {
+		name  string
+		value any
+		json  string
+		rule  string
+	}{
+		{
+			"repeated path to tagged leaf",
+			Repeated{Left{Branch{&Leaf{"abc"}}}, Right{Branch{&Leaf{"def"}}}},
+			"{}", `{"maxProperties":0}`,
+		},
+		{
+			"one tag wins a tie",
+			TaggedWinner{Plain{42}, Tagged{"abc"}},
+			`{"Label":"abc"}`, `{"required":["Label"],"properties":{"Label":{"type":"string"}}}`,
+		},
+		{
+			"shallower untagged field wins",
+			ShallowWinner{TaggedWinner{Plain{42}, Tagged{"abc"}}, 7},
+			`{"Label":7}`, `{"required":["Label"],"properties":{"Label":{"type":"integer"}}}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			schema := compileTestSchema(t, tc.rule)
+			if !schema.ValidateStruct(tc.value).IsValid() || !schema.ValidateJSON([]byte(tc.json)).IsValid() {
+				t.Fatal("the struct and its JSON form should both validate")
+			}
+		})
 	}
 }

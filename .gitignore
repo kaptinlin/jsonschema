@@ -27,6 +27,7 @@ go.work.sum
 # Coverage files
 cover.out
 cover.html
+coverage.html
 
 # Local binary folder
 bin/
@@ -70,6 +71,7 @@ plan*.md
 IMPROVE.md
 IMPROVE*.md
 improve*.md
+/improves/
 REFACTOR.md
 REFACTOR*.md
 refactor*.md

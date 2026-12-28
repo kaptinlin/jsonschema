@@ -212,7 +212,7 @@ func TestValidateSchemaUsesDefaultDialect(t *testing.T) {
 }
 
 func TestValidateSchemaRejectsNonStringSchemaURI(t *testing.T) {
-	compiler := jsonschema.NewCompiler()
+	compiler := newSuiteCompiler()
 
 	result, err := compiler.ValidateSchema([]byte(`{"$schema": 1, "type": "object"}`))
 	require.NoError(t, err)

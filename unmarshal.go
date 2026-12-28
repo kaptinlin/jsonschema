@@ -1,7 +1,10 @@
 package jsonschema
 
 import (
+	stdjson "encoding/json"
 	"fmt"
+	"maps"
+	"math"
 	"reflect"
 	"time"
 )
@@ -250,12 +253,12 @@ func (s *Schema) prepareStructObjectForDefaults(data map[string]any, schema *Sch
 
 	fieldCache := getFieldCache(structType)
 	for propName, propSchema := range *schema.Properties {
-		fieldInfo, ok := fieldCache.FieldsByName[propName]
+		fieldInfo, ok := fieldCache[propName]
 		if !ok {
 			continue
 		}
 
-		fieldType := fieldInfo.Type
+		fieldType := fieldInfo.typ
 		if fieldType.Kind() != reflect.Struct || fieldType == reflect.TypeFor[time.Time]() {
 			continue
 		}
@@ -647,7 +650,14 @@ func (s *Schema) unmarshalToDestination(dst any, data map[string]any) error {
 
 	switch dstVal.Kind() {
 	case reflect.Map:
-		return s.unmarshalToMap(dstVal, data)
+		if dstVal.Type() == reflect.TypeFor[map[string]any]() {
+			if dstVal.IsNil() {
+				dstVal.Set(reflect.MakeMap(dstVal.Type()))
+			}
+			maps.Copy(dstVal.Interface().(map[string]any), data)
+			return nil
+		}
+		return s.unmarshalViaJSON(dst, data)
 	case reflect.Struct:
 		return s.unmarshalToStruct(dstVal, data)
 	case reflect.Pointer:
@@ -670,49 +680,45 @@ func (s *Schema) unmarshalViaJSON(dst any, data map[string]any) error {
 	return s.Compiler().jsonDecoder(jsonData, dst)
 }
 
-// unmarshalToMap converts data to a map destination
-func (s *Schema) unmarshalToMap(dstVal reflect.Value, data map[string]any) error {
-	if dstVal.IsNil() {
-		dstVal.Set(reflect.MakeMap(dstVal.Type()))
-	}
-
-	for key, value := range data {
-		keyVal := reflect.ValueOf(key)
-		valueVal := reflect.ValueOf(value)
-
-		// Convert value type if necessary
-		if valueVal.IsValid() && valueVal.Type().ConvertibleTo(dstVal.Type().Elem()) {
-			valueVal = valueVal.Convert(dstVal.Type().Elem())
-		}
-
-		dstVal.SetMapIndex(keyVal, valueVal)
-	}
-
-	return nil
-}
-
 // unmarshalToStruct converts data to a struct destination
 func (s *Schema) unmarshalToStruct(dstVal reflect.Value, data map[string]any) error {
 	structType := dstVal.Type()
 	fieldCache := getFieldCache(structType)
 
 	for jsonName, value := range data {
-		fieldInfo, exists := fieldCache.FieldsByName[jsonName]
+		fieldInfo, exists := fieldCache[jsonName]
 		if !exists {
 			continue // Skip unknown fields
 		}
 
-		fieldVal := dstVal.Field(fieldInfo.Index)
-		if !fieldVal.CanSet() {
-			continue // Skip unexported fields
+		fieldVal, err := settableFieldByIndex(dstVal, fieldInfo.index)
+		if err == nil {
+			err = s.setFieldValue(fieldVal, value)
 		}
-
-		if err := s.setFieldValue(fieldVal, value); err != nil {
+		if err != nil {
 			return fmt.Errorf("%w: field '%s': %w", ErrFieldAssignment, jsonName, err)
 		}
 	}
 
 	return nil
+}
+
+// settableFieldByIndex allocates nil embedded struct pointers along the path.
+func settableFieldByIndex(structValue reflect.Value, index []int) (reflect.Value, error) {
+	fieldVal := structValue
+	for i, fieldIndex := range index {
+		if i > 0 && fieldVal.Kind() == reflect.Pointer {
+			if fieldVal.IsNil() {
+				if !fieldVal.CanSet() {
+					return reflect.Value{}, fmt.Errorf("cannot allocate unexported embedded pointer %v", fieldVal.Type())
+				}
+				fieldVal.Set(reflect.New(fieldVal.Type().Elem()))
+			}
+			fieldVal = fieldVal.Elem()
+		}
+		fieldVal = fieldVal.Field(fieldIndex)
+	}
+	return fieldVal, nil
 }
 
 // setFieldValue sets a struct field value with type conversion
@@ -724,39 +730,67 @@ func (s *Schema) setFieldValue(fieldVal reflect.Value, value any) error {
 	valueVal := reflect.ValueOf(value)
 	fieldType := fieldVal.Type()
 
-	// Handle pointer fields
-	if fieldType.Kind() == reflect.Pointer {
-		return s.setPointerValue(fieldVal, valueVal, fieldType)
-	}
-
 	// Direct assignment for compatible types
 	if valueVal.Type().AssignableTo(fieldType) {
 		fieldVal.Set(valueVal)
 		return nil
 	}
+	if _, ok := value.(stdjson.Number); ok {
+		return s.decodeFieldValue(fieldVal, value)
+	}
 
-	// Type conversion for compatible types
-	if valueVal.Type().ConvertibleTo(fieldType) {
+	// Handle pointer fields
+	if fieldType.Kind() == reflect.Pointer {
+		return s.setPointerValue(fieldVal, valueVal, fieldType)
+	}
+
+	// Preserve byte and rune slice conversions to strings, but leave other
+	// string conversions to the codec (base64, UnmarshalText, etc.).
+	fromString := valueVal.Kind() == reflect.String
+	intoString := fieldType.Kind() == reflect.String && valueVal.Kind() != reflect.Slice
+	if !fromString && !intoString && valueVal.Type().ConvertibleTo(fieldType) {
+		// Convert would wrap or truncate a number the field cannot hold.
+		if !numberFits(valueVal, fieldVal) {
+			return fmt.Errorf("%w: %v does not fit in %s", ErrTypeConversion, value, fieldType)
+		}
 		fieldVal.Set(valueVal.Convert(fieldType))
 		return nil
 	}
-
-	// Special handling for time.Time
 	if fieldType == reflect.TypeFor[time.Time]() {
 		return s.setTimeValue(fieldVal, value)
 	}
-
-	// Handle slices
-	if fieldType.Kind() == reflect.Slice {
-		return s.setSliceValue(fieldVal, value)
+	if items, ok := value.([]any); ok && fieldType.Kind() == reflect.Slice {
+		return s.setSliceValue(fieldVal, items)
 	}
+	return s.decodeFieldValue(fieldVal, value)
+}
 
-	// Handle nested structs and maps
-	if fieldType.Kind() == reflect.Struct || fieldType.Kind() == reflect.Map {
-		return s.setComplexValue(fieldVal, value)
+// numberFits prevents integer wraparound, fractional truncation and float
+// overflow while allowing ordinary floating-point rounding.
+func numberFits(src, dst reflect.Value) bool {
+	switch {
+	case dst.CanInt() && src.CanInt():
+		return !dst.OverflowInt(src.Int())
+	case dst.CanInt() && src.CanUint():
+		return src.Uint() < 1<<(dst.Type().Bits()-1)
+	case dst.CanInt() && src.CanFloat():
+		f, limit := src.Float(), math.Ldexp(1, dst.Type().Bits()-1)
+		return f == math.Trunc(f) && -limit <= f && f < limit
+	case dst.CanUint() && src.CanInt():
+		n := src.Int()
+		return n >= 0 && !dst.OverflowUint(uint64(n))
+	case dst.CanUint() && src.CanUint():
+		return !dst.OverflowUint(src.Uint())
+	case dst.CanUint() && src.CanFloat():
+		f := src.Float()
+		return f == math.Trunc(f) && 0 <= f && f < math.Ldexp(1, dst.Type().Bits())
+	case dst.Kind() == reflect.Float32 && src.Kind() == reflect.Float64:
+		// Values slightly above MaxFloat32 can still round to MaxFloat32.
+		f := src.Float()
+		return !math.IsInf(float64(float32(f)), 0) || math.IsInf(f, 0)
+	default:
+		return true
 	}
-
-	return fmt.Errorf("%w: cannot convert %T to %v", ErrTypeConversion, value, fieldType)
 }
 
 // setNilValue handles nil value assignment
@@ -771,7 +805,9 @@ func (s *Schema) setNilValue(fieldVal reflect.Value) error {
 func (s *Schema) setPointerValue(fieldVal reflect.Value, valueVal reflect.Value, fieldType reflect.Type) error {
 	if valueVal.Type().ConvertibleTo(fieldType.Elem()) {
 		newVal := reflect.New(fieldType.Elem())
-		newVal.Elem().Set(valueVal.Convert(fieldType.Elem()))
+		if err := s.setFieldValue(newVal.Elem(), valueVal.Interface()); err != nil {
+			return err
+		}
 		fieldVal.Set(newVal)
 		return nil
 	}
@@ -782,43 +818,28 @@ func (s *Schema) setPointerValue(fieldVal reflect.Value, valueVal reflect.Value,
 	return s.setFieldValue(fieldVal.Elem(), valueVal.Interface())
 }
 
-// setSliceValue handles slice field assignment
-func (s *Schema) setSliceValue(fieldVal reflect.Value, value any) error {
-	if sliceVal, ok := value.([]any); ok {
-		sliceType := fieldVal.Type()
-		newSlice := reflect.MakeSlice(sliceType, 0, len(sliceVal))
-
-		elemType := sliceType.Elem()
-		for _, item := range sliceVal {
-			elemVal := reflect.New(elemType).Elem()
-
-			if err := s.setFieldValue(elemVal, item); err != nil {
-				jsonData, encErr := s.Compiler().jsonEncoder(item)
-				if encErr != nil {
-					return fmt.Errorf("%w: %w", ErrNestedValueEncode, encErr)
-				}
-				if decErr := s.Compiler().jsonDecoder(jsonData, elemVal.Addr().Interface()); decErr != nil {
-					return fmt.Errorf("%w: %w", ErrTypeConversion, decErr)
-				}
-			}
-
-			newSlice = reflect.Append(newSlice, elemVal)
+// setSliceValue uses the same conversion rules as individual fields. A codec
+// error is final: retrying could hide the error or repeat caller side effects.
+func (s *Schema) setSliceValue(fieldVal reflect.Value, items []any) error {
+	result := reflect.MakeSlice(fieldVal.Type(), len(items), len(items))
+	for i, item := range items {
+		if err := s.setFieldValue(result.Index(i), item); err != nil {
+			return fmt.Errorf("item %d: %w", i, err)
 		}
-
-		fieldVal.Set(newSlice)
-		return nil
 	}
-
-	return s.setComplexValue(fieldVal, value)
+	fieldVal.Set(result)
+	return nil
 }
 
-// setComplexValue handles nested structs and maps
-func (s *Schema) setComplexValue(fieldVal reflect.Value, value any) error {
-	jsonData, err := s.Compiler().jsonEncoder(value)
+func (s *Schema) decodeFieldValue(fieldVal reflect.Value, value any) error {
+	data, err := s.Compiler().jsonEncoder(value)
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrNestedValueEncode, err)
 	}
-	return s.Compiler().jsonDecoder(jsonData, fieldVal.Addr().Interface())
+	if err := s.Compiler().jsonDecoder(data, fieldVal.Addr().Interface()); err != nil {
+		return fmt.Errorf("%w: %w", ErrTypeConversion, err)
+	}
+	return nil
 }
 
 // setTimeValue handles time.Time field assignment from various string formats

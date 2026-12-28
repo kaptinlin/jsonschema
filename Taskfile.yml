@@ -57,7 +57,8 @@ tasks:
       - echo "Downloading dependencies..."
       - go mod download
       - go mod tidy
-
+      - go -C examples mod download
+      - go -C examples mod tidy
 
   deps:update:
     desc: Update dependencies for the root module and any nested modules
@@ -130,12 +131,12 @@ tasks:
     cmds:
       - echo "Running all tests..."
       - go test -race ./...
+      - go -C examples test -race ./...
 
   test-unit:
     desc: Run unit tests only
     cmds:
-      - echo "Running unit tests..."
-      - go test -race ./...
+      - task: test
 
   test-coverage:
     desc: Run tests with coverage report
@@ -143,19 +144,23 @@ tasks:
       - echo "Running tests with coverage..."
       - go test -race -coverprofile=coverage.out ./...
       - go tool cover -html=coverage.out -o coverage.html
-      - echo "Coverage report generated at coverage.html"
+      - go -C examples test -race -coverprofile=coverage.out ./...
+      - go -C examples tool cover -html=coverage.out -o coverage.html
+      - echo "Coverage reports generated at coverage.html and examples/coverage.html"
 
   test-verbose:
     desc: Run tests with verbose output
     cmds:
       - echo "Running tests with verbose output..."
       - go test -race -v ./...
+      - go -C examples test -race -v ./...
 
   bench:
     desc: Run benchmarks
     cmds:
       - echo "Running benchmarks..."
       - go test -race -bench=. -benchmem ./...
+      - go -C examples test -race -bench=. -benchmem ./...
 
   lint:
     desc: Run all linters
@@ -185,13 +190,14 @@ tasks:
       - '{{.GOLANGCI_LINT_BINARY}} version'
       - echo "Running golangci-lint..."
       - '{{.GOLANGCI_LINT_BINARY}} run --timeout=30m --concurrency=1 --path-prefix=.'
+      - "cd examples && '{{.GOLANGCI_LINT_BINARY}}' run --timeout=30m --concurrency=1 --path-prefix=examples"
 
   tidy-lint:
     desc: Check if go.mod and go.sum are tidy
     cmds:
       - echo "Checking go.mod and go.sum are tidy..."
-      - go mod tidy
-      - git diff --exit-code -- go.mod go.sum
+      - go mod tidy -diff
+      - go -C examples mod tidy -diff
 
   yamllint:
     desc: Run yamllint
@@ -202,6 +208,7 @@ tasks:
     desc: Run govulncheck
     cmds:
       - govulncheck ./...
+      - cd examples && govulncheck ./...
 
   fmt:
     desc: Format Go code
@@ -210,12 +217,14 @@ tasks:
     cmds:
       - echo "Formatting Go code..."
       - '{{.GOLANGCI_LINT_BINARY}} fmt ./...'
+      - "cd examples && '{{.GOLANGCI_LINT_BINARY}}' fmt ./..."
 
   vet:
     desc: Run go vet
     cmds:
       - echo "Running go vet..."
       - go vet ./...
+      - go -C examples vet ./...
 
   verify:
     desc: Run all verification steps (deps, format, vet, lint, test, vuln)

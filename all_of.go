@@ -31,12 +31,9 @@ func evaluateAllOf(
 			continue
 		}
 
-		skipEval := subSchema.Boolean != nil && *subSchema.Boolean
 		result, schemaEvaluatedProps, schemaEvaluatedItems := subSchema.evaluate(instance, dynamicScope)
-		if !skipEval {
-			mergeStringMaps(evaluatedProps, schemaEvaluatedProps)
-			mergeIntMaps(evaluatedItems, schemaEvaluatedItems)
-		}
+		mergeStringMaps(evaluatedProps, schemaEvaluatedProps)
+		mergeIntMaps(evaluatedItems, schemaEvaluatedItems)
 
 		if result != nil {
 			results = append(results, result.SetEvaluationPath(fmt.Sprintf("/allOf/%d", i)).
