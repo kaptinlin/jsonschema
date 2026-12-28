@@ -222,27 +222,13 @@ func (s *Schema) resolveBaseURI(compiler *Compiler) {
 		parentBaseURI = compiler.DefaultBaseURI
 	}
 
-	if s.Ref != "" && s.Dialect().refIgnoresSiblings() {
+	if s.ID == "" || (s.Ref != "" && s.Dialect().refIgnoresSiblings()) {
 		s.baseURI = parentBaseURI
 		return
 	}
 
-	if s.ID != "" {
-		if hasURIScheme(s.ID) {
-			s.uri = s.ID
-			s.baseURI = getBaseURI(s.ID)
-		} else {
-			resolvedURL := resolveRelativeURI(parentBaseURI, s.ID)
-			s.uri = resolvedURL
-			s.baseURI = getBaseURI(resolvedURL)
-		}
-	} else {
-		s.baseURI = parentBaseURI
-	}
-
-	if s.baseURI == "" && s.uri != "" && isValidURI(s.uri) {
-		s.baseURI = getBaseURI(s.uri)
-	}
+	s.uri = resolveRelativeURI(parentBaseURI, s.ID)
+	s.baseURI = getBaseURI(s.uri)
 }
 
 // initializeNestedSchemasCore initializes all nested or related schemas as defined in the structure.

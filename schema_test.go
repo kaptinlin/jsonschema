@@ -46,14 +46,14 @@ func TestSchemaInitialization(t *testing.T) {
 			id:              "http://example.com/schema",
 			expectedID:      "http://example.com/schema",
 			expectedURI:     "http://example.com/schema",
-			expectedBaseURI: "http://example.com/",
+			expectedBaseURI: "http://example.com/schema",
 		},
 		{
 			name:            "Schema with relative $id",
 			id:              "schema",
 			expectedID:      "schema",
 			expectedURI:     "http://default.com/schema",
-			expectedBaseURI: "http://default.com/",
+			expectedBaseURI: "http://default.com/schema",
 		},
 		{
 			name:            "Schema without $id",

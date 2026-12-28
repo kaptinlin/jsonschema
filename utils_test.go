@@ -99,15 +99,12 @@ func TestGetBaseURI(t *testing.T) {
 	}{
 		{"", ""},
 		{"invalid-url", ""},
-		{"http://example.com", "http://example.com/"},
-		{"http://example.com/schema.json", "http://example.com/"},
-		{"http://example.com/dir/schema.json", "http://example.com/dir/"},
+		{"http://example.com", "http://example.com"},
+		{"http://example.com/schema.json", "http://example.com/schema.json"},
 		{"http://example.com/dir/", "http://example.com/dir/"},
-		{"https://example.com/dir/schema.json", "https://example.com/dir/"},
-		{"https://example.com/dir/", "https://example.com/dir/"},
-		{"https://example.com/dir/anotherdir/schema.json", "https://example.com/dir/anotherdir/"},
-		{"file:///dir/schema.json", "file:///dir/"},
-		{"file:/dir/schema.json", "file:/dir/"},
+		{"https://example.com/dir/schema.json", "https://example.com/dir/schema.json"},
+		{"file:///dir/schema.json", "file:///dir/schema.json"},
+		{"file:/dir/schema.json", "file:/dir/schema.json"},
 		{"urn:example:schema", ""},
 	}
 

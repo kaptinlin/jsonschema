@@ -209,6 +209,32 @@ func TestCompileResolvesReferencesAgainstFileURI(t *testing.T) {
 	}
 }
 
+func TestFileURIResourceScope(t *testing.T) {
+	c := jsonschema.NewCompiler().SetDefaultBaseURI("https://example.com/")
+	batch, err := c.CompileBatch(map[string][]byte{
+		"file:///a/root.json": []byte(`{"$defs":{"item":{"$id":"item.json","type":"integer"}},"$ref":"item.json"}`),
+		"file:///b/root.json": []byte(`{"$defs":{"item":{"$id":"item.json","type":"string"}},"$ref":"item.json"}`),
+	})
+	require.NoError(t, err)
+	require.True(t, batch["file:///a/root.json"].Validate(1).IsValid())
+	require.False(t, batch["file:///b/root.json"].Validate(1).IsValid())
+	item, err := c.Schema("file:///b/item.json")
+	require.NoError(t, err)
+	require.Same(t, batch["file:///b/root.json"].ResolvedRef, item)
+}
+
+func TestFileURIQueryReferenceKeepsFilename(t *testing.T) {
+	var loaded string
+	c := jsonschema.NewCompiler().RegisterLoader("file", func(uri string) (io.ReadCloser, error) {
+		loaded = uri
+		return io.NopCloser(strings.NewReader(`{"type":"integer"}`)), nil
+	})
+	schema, err := c.Compile([]byte(`{"$id":"file:///schemas/root.json","$ref":"?v=2"}`))
+	require.NoError(t, err)
+	require.Equal(t, "file:///schemas/root.json?v=2", loaded)
+	require.False(t, schema.Validate("text").IsValid())
+}
+
 func TestConcurrentCompileConflict(t *testing.T) {
 	c := jsonschema.NewCompiler()
 	start := make(chan struct{})

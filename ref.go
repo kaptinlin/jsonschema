@@ -27,11 +27,7 @@ func (s *Schema) resolveRefUsing(ref string, lookup func(string) (*Schema, error
 		return s.scopeSchema().resolveAnchor(anchor)
 	}
 
-	// Resolve the full URL if ref is a relative URL
-	ref = resolveRelativeURI(s.baseURI, ref)
-
-	// Handle full URL references
-	return s.resolveRefWithLookup(ref, lookup)
+	return s.resolveRefWithLookup(resolveRelativeURI(s.baseURI, ref), lookup)
 }
 
 func (s *Schema) resolveAnchor(anchorName string) (*Schema, error) {

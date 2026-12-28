@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"maps"
 	"net/url"
-	"path"
 	"reflect"
 	"strings"
 
@@ -128,18 +127,17 @@ func isValidURI(s string) bool {
 	return err == nil
 }
 
-// resolveRelativeURI resolves a relative URI against a base URI. The base needs
-// a scheme and a hierarchical path, but no host: "file:///dir/" is a valid base.
+// A hierarchical base can have an empty host, as in file:///dir/schema.json.
 func resolveRelativeURI(baseURI, relativeURL string) string {
-	if hasURIScheme(relativeURL) {
-		return relativeURL
-	}
-	base, err := url.Parse(baseURI)
-	if err != nil || base.Scheme == "" || base.Opaque != "" {
+	if baseURI == "" {
 		return relativeURL
 	}
 	rel, err := url.Parse(relativeURL)
-	if err != nil {
+	if err != nil || rel.IsAbs() {
+		return relativeURL
+	}
+	base, err := url.Parse(baseURI)
+	if err != nil || !base.IsAbs() || base.Opaque != "" {
 		return relativeURL
 	}
 	resolved := base.ResolveReference(rel)
@@ -148,35 +146,14 @@ func resolveRelativeURI(baseURI, relativeURL string) string {
 	return resolved.String()
 }
 
-// hasURIScheme reports whether the given URI is absolute, with or without a host.
-func hasURIScheme(rawURL string) bool {
-	u, err := url.Parse(rawURL)
-	return err == nil && u.Scheme != ""
-}
-
-// getBaseURI extracts the base URL from an $id URI, falling back if not valid.
+// Keep the full resource URI. ResolveReference handles directory traversal
+// and needs the filename when only the query changes.
 func getBaseURI(id string) string {
-	if id == "" {
-		return ""
-	}
 	u, err := url.Parse(id)
-	if err != nil {
+	if err != nil || !u.IsAbs() || u.Opaque != "" {
 		return ""
 	}
-	if strings.HasSuffix(u.Path, "/") {
-		return u.String()
-	}
-	u.Path = path.Dir(u.Path)
-	if u.Path == "." {
-		u.Path = "/"
-	}
-	if u.Path != "/" && !strings.HasSuffix(u.Path, "/") {
-		u.Path += "/"
-	}
-	if u.Scheme == "" || u.Opaque != "" {
-		return ""
-	}
-	return u.String()
+	return id
 }
 
 // splitRef separates a URI into its base URI and anchor parts.
