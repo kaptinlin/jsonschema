@@ -1923,6 +1923,8 @@ func TestUnmarshalNumbersThatFit(t *testing.T) {
 		{"int64 limits", map[string]any{"i64": -0x1p63, "u64": uint64(math.MaxUint64)}, numberFields{I64: math.MinInt64, U64: math.MaxUint64}},
 		{"uint from int and float", map[string]any{"u8": 255, "u64": 0x1p63}, numberFields{U8: 255, U64: 1 << 63}},
 		{"rounded float", map[string]any{"f32": 0.1, "f64": int64(1<<53 + 1)}, numberFields{F32: 0.1, F64: 1 << 53}},
+		{"float32 maximum rounded", map[string]any{"f32": 3.4028235e38}, numberFields{F32: math.MaxFloat32}},
+		{"float32 minimum rounded", map[string]any{"f32": -3.4028235e38}, numberFields{F32: -math.MaxFloat32}},
 		{"duration", map[string]any{"wait": 5.0}, numberFields{Wait: 5}},
 	}
 
@@ -1982,4 +1984,13 @@ func TestUnmarshalNumberOverflowWithCustomDecoder(t *testing.T) {
 	require.ErrorIs(t, schema.Unmarshal(&got, []byte(`{"i8":300}`)), ErrTypeConversion)
 	require.NoError(t, schema.Unmarshal(&got, []byte(`{"i8":100}`)))
 	assert.Equal(t, int8(100), got.I8)
+}
+
+func TestUnmarshalNumberOverflowInDefault(t *testing.T) {
+	schema := Object(Prop("i8", Integer(Default(300))))
+	got := numberFields{I8: 10}
+	err := schema.Unmarshal(&got, map[string]any{})
+	require.ErrorIs(t, err, ErrTypeConversion)
+	assert.ErrorIs(t, err, ErrFieldAssignment)
+	assert.Equal(t, int8(10), got.I8)
 }

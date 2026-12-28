@@ -750,7 +750,7 @@ func (s *Schema) setFieldValue(fieldVal reflect.Value, value any) error {
 	intoString := fieldType.Kind() == reflect.String && valueVal.Kind() != reflect.Slice
 	if !fromString && !intoString && valueVal.Type().ConvertibleTo(fieldType) {
 		// Convert would wrap or truncate a number the field cannot hold.
-		if !numberFits(valueVal, fieldType) {
+		if !numberFits(valueVal, fieldVal) {
 			return fmt.Errorf("%w: %v does not fit in %s", ErrTypeConversion, value, fieldType)
 		}
 		fieldVal.Set(valueVal.Convert(fieldType))
@@ -765,36 +765,32 @@ func (s *Schema) setFieldValue(fieldVal reflect.Value, value any) error {
 	return s.decodeFieldValue(fieldVal, value)
 }
 
-// numberFits reports whether converting the number v to t keeps its value, apart
-// from floating-point rounding. It is true if v or t is not a number.
-func numberFits(v reflect.Value, t reflect.Type) bool {
-	switch t.Kind() {
-	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
-		switch {
-		case v.CanInt():
-			return !t.OverflowInt(v.Int())
-		case v.CanUint():
-			return v.Uint()>>(t.Bits()-1) == 0
-		case v.CanFloat():
-			f, limit := v.Float(), math.Ldexp(1, t.Bits()-1)
-			return f == math.Trunc(f) && -limit <= f && f < limit
-		}
-	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
-		switch {
-		case v.CanInt():
-			return v.Int()>>t.Bits() == 0 // -1 if v is negative
-		case v.CanUint():
-			return !t.OverflowUint(v.Uint())
-		case v.CanFloat():
-			f := v.Float()
-			return f == math.Trunc(f) && 0 <= f && f < math.Ldexp(1, t.Bits())
-		}
-	case reflect.Float32, reflect.Float64:
-		return !v.CanFloat() || !t.OverflowFloat(v.Float())
+// numberFits prevents integer wraparound, fractional truncation and float
+// overflow while allowing ordinary floating-point rounding.
+func numberFits(src, dst reflect.Value) bool {
+	switch {
+	case dst.CanInt() && src.CanInt():
+		return !dst.OverflowInt(src.Int())
+	case dst.CanInt() && src.CanUint():
+		return src.Uint() < 1<<(dst.Type().Bits()-1)
+	case dst.CanInt() && src.CanFloat():
+		f, limit := src.Float(), math.Ldexp(1, dst.Type().Bits()-1)
+		return f == math.Trunc(f) && -limit <= f && f < limit
+	case dst.CanUint() && src.CanInt():
+		n := src.Int()
+		return n >= 0 && !dst.OverflowUint(uint64(n))
+	case dst.CanUint() && src.CanUint():
+		return !dst.OverflowUint(src.Uint())
+	case dst.CanUint() && src.CanFloat():
+		f := src.Float()
+		return f == math.Trunc(f) && 0 <= f && f < math.Ldexp(1, dst.Type().Bits())
+	case dst.Kind() == reflect.Float32 && src.Kind() == reflect.Float64:
+		// Values slightly above MaxFloat32 can still round to MaxFloat32.
+		f := src.Float()
+		return !math.IsInf(float64(float32(f)), 0) || math.IsInf(f, 0)
 	default:
-		// Not a number.
+		return true
 	}
-	return true
 }
 
 // setNilValue handles nil value assignment
