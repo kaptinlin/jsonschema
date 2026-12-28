@@ -3,6 +3,7 @@ package tests
 import (
 	"context"
 	"errors"
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -15,6 +16,23 @@ import (
 
 	"github.com/kaptinlin/jsonschema"
 )
+
+// Use snapshots of the official meta-schemas so suite results never depend
+// on json-schema.org availability. Localhost references still use HTTP.
+func newSuiteCompiler() *jsonschema.Compiler {
+	compiler := jsonschema.NewCompiler()
+	files := os.DirFS("testdata/metaschemas")
+	for _, scheme := range []string{"http", "https"} {
+		load := compiler.Loaders[scheme]
+		compiler.RegisterLoader(scheme, func(uri string) (io.ReadCloser, error) {
+			if name, ok := strings.CutPrefix(uri, scheme+"://json-schema.org/"); ok {
+				return files.Open(name + ".json")
+			}
+			return load(uri)
+		})
+	}
+	return compiler
+}
 
 // startTestServer starts an HTTP server for serving remote schemas.
 func startTestServer() *http.Server {
@@ -135,7 +153,7 @@ func testJSONSchemaTestSuiteWithCompiler(
 			}
 
 			// Initialize the compiler with necessary configurations.
-			compiler := jsonschema.NewCompiler()
+			compiler := newSuiteCompiler()
 			if configure != nil {
 				configure(compiler)
 			}

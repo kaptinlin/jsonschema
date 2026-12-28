@@ -19,10 +19,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const (
-	remoteSchemaURL = "https://json-schema.org/draft/2020-12/schema"
-)
-
 func TestDefaultMediaTypeHandlersDecodeAndWrapErrors(t *testing.T) {
 	compiler := NewCompiler()
 
@@ -121,18 +117,16 @@ func TestGetSchema(t *testing.T) {
 }
 
 func TestValidateRemoteSchema(t *testing.T) {
-	compiler := NewCompiler()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"$id":"urn:test:remote","type":"integer"}`)
+	}))
+	t.Cleanup(server.Close)
 
-	// Load the meta-schema
-	metaSchema, err := compiler.Schema(remoteSchemaURL)
-	require.NoError(t, err, "Failed to load meta-schema")
-
-	// Ensure that the schema is not nil
-	require.NotNil(t, metaSchema, "Meta-schema is nil")
-
-	// Verify the ID of the retrieved schema
-	expectedID := remoteSchemaURL
-	assert.Equal(t, expectedID, metaSchema.ID, "Expected schema with ID %s", expectedID)
+	schema, err := NewCompiler().Schema(server.URL)
+	require.NoError(t, err)
+	assert.Equal(t, "urn:test:remote", schema.ID)
+	assert.True(t, schema.Validate(1).IsValid())
+	assert.False(t, schema.Validate("text").IsValid())
 }
 
 func TestCompileRejectsDuplicateDefinition(t *testing.T) {
