@@ -3,6 +3,8 @@ package jsonschema
 import (
 	"fmt"
 	"strings"
+
+	"github.com/kaptinlin/jsonpointer"
 )
 
 // evaluateUnevaluatedProperties checks if the unevaluated properties of the data object conform to the unevaluatedProperties schema specified in the schema.
@@ -38,7 +40,7 @@ func evaluateUnevaluatedProperties(
 			if result != nil {
 				result.SetEvaluationPath("/unevaluatedProperties").
 					SetSchemaLocation(schema.SchemaLocation("/unevaluatedProperties")).
-					SetInstanceLocation(fmt.Sprintf("/%s", propName))
+					SetInstanceLocation(fmt.Sprintf("/%s", jsonpointer.EscapeToken(propName)))
 
 				results = append(results, result)
 

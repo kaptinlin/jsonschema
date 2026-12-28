@@ -5,6 +5,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/kaptinlin/jsonpointer"
 )
 
 func (s *Schema) compilePatterns() {
@@ -63,9 +65,10 @@ func evaluatePatternProperties(
 
 				result, _, _ := patternSchema.evaluate(propValue, dynamicScope)
 				if result != nil {
-					result.SetEvaluationPath(fmt.Sprintf("/patternProperties/%s", propName)).
-						SetSchemaLocation(schema.SchemaLocation(fmt.Sprintf("/patternProperties/%s", propName))).
-						SetInstanceLocation(fmt.Sprintf("/%s", propName))
+					token := jsonpointer.EscapeToken(propName)
+					result.SetEvaluationPath(fmt.Sprintf("/patternProperties/%s", token)).
+						SetSchemaLocation(schema.SchemaLocation(fmt.Sprintf("/patternProperties/%s", token))).
+						SetInstanceLocation(fmt.Sprintf("/%s", token))
 
 					results = append(results, result)
 
