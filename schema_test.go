@@ -325,6 +325,27 @@ func TestSchemaMarshalJSONToStreamsDeterministicSchema(t *testing.T) {
 	assert.JSONEq(t, `{"const":null,"properties":{"alpha":{"type":"integer"},"zeta":{"type":"string"}},"type":"object","x-extension":"kept"}`, buf.String())
 }
 
+func TestSchemaMarshalKeepsEmptySubschemas(t *testing.T) {
+	t.Parallel()
+
+	for _, keyword := range []string{
+		"not", "if", "then", "else", "items", "contains", "additionalProperties",
+		"propertyNames", "unevaluatedItems", "unevaluatedProperties", "contentSchema",
+	} {
+		t.Run(keyword, func(t *testing.T) {
+			t.Parallel()
+
+			source := `{"` + keyword + `":{}}`
+			schema, err := NewCompiler().Compile([]byte(source))
+			require.NoError(t, err)
+
+			data, err := json.Marshal(schema)
+			require.NoError(t, err)
+			assert.JSONEq(t, source, string(data))
+		})
+	}
+}
+
 func TestSchemaMapMarshalJSONToStreamsMapAndNil(t *testing.T) {
 	schemaMap := SchemaMap{
 		"beta":  {Type: SchemaType{"boolean"}},
