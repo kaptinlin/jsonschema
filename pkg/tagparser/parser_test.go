@@ -1010,6 +1010,48 @@ func TestTagParser_ParseStructTags_PointerEmbedding(t *testing.T) {
 	}
 }
 
+func TestTagParser_ParseStructTags_KeepsDeclarationOrder(t *testing.T) {
+	parser := New()
+
+	type Ordered struct {
+		Zebra  string `json:"zebra"`
+		Apple  string `json:"apple"`
+		Mango  string `json:"mango"`
+		Banana string `json:"banana"`
+		Kiwi   string `json:"kiwi"`
+		Cherry string `json:"cherry"`
+	}
+
+	tests := []struct {
+		name     string
+		input    reflect.Type
+		expected []string
+	}{
+		{"direct fields", reflect.TypeFor[Ordered](), []string{"zebra", "apple", "mango", "banana", "kiwi", "cherry"}},
+		// The direct Name field wins over BaseStruct.Name and stays at its own position.
+		{"field conflict", reflect.TypeFor[ConflictTest](), []string{"id", "email", "phone", "name"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Map iteration order is random, so parse several times.
+			for range 20 {
+				fields, err := parser.ParseStructTags(tt.input)
+				if err != nil {
+					t.Fatalf("ParseStructTags() error = %v", err)
+				}
+				got := make([]string, len(fields))
+				for i, field := range fields {
+					got[i] = field.JSONName
+				}
+				if !reflect.DeepEqual(got, tt.expected) {
+					t.Fatalf("ParseStructTags() order = %v, want %v", got, tt.expected)
+				}
+			}
+		})
+	}
+}
+
 func TestTagParser_ParseStructTags_NonStructEmbedding(t *testing.T) {
 	parser := New()
 

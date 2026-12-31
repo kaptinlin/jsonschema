@@ -71,8 +71,7 @@ const (
 	// RequiredSortAlphabetical sorts required fields alphabetically for deterministic output
 	RequiredSortAlphabetical RequiredSort = "alphabetical"
 
-	// RequiredSortNone does not sort required fields, preserving the order from struct field iteration
-	// Note: May be non-deterministic due to map iteration in TagParser
+	// RequiredSortNone does not sort required fields, preserving the struct field declaration order
 	RequiredSortNone RequiredSort = "none"
 )
 
@@ -386,7 +385,7 @@ func (g *structTagGenerator) generateSchemaWithDependencyAnalysis(structType ref
 		if g.options.RequiredSort == RequiredSortAlphabetical {
 			slices.Sort(required)
 		}
-		// For RequiredSortNone, keep the order as-is from struct field iteration
+		// For RequiredSortNone, keep the struct field declaration order
 	}
 
 	items := make([]any, len(properties))
