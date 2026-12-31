@@ -168,29 +168,26 @@ func (p *TagParser) parseRegularField(field *reflect.StructField, depth int) *Fi
 	return &fieldInfo
 }
 
-// resolveFieldConflicts applies Go's field promotion rules for conflict resolution
+// resolveFieldConflicts applies Go's field promotion rules for conflict resolution.
+// The resolved fields keep their declaration order.
 func (p *TagParser) resolveFieldConflicts(fields []FieldInfo) []FieldInfo {
-	fieldMap := make(map[string][]FieldInfo)
-
-	// Group fields by JSON name
+	// Group field indexes by JSON name
+	candidates := make(map[string][]int)
 	for i := range fields {
-		fieldMap[fields[i].JSONName] = append(fieldMap[fields[i].JSONName], fields[i])
+		candidates[fields[i].JSONName] = append(candidates[fields[i].JSONName], i)
 	}
 
 	resolved := make([]FieldInfo, 0, len(fields))
-	for _, candidates := range fieldMap {
-		if len(candidates) == 1 {
-			resolved = append(resolved, candidates[0])
-			continue
-		}
-
+	for i := range fields {
 		// Apply Go's field promotion rules:
 		// 1. Shallowest depth wins
 		// 2. Among same depth, first declared wins
-		winner := slices.MinFunc(candidates, func(a, b FieldInfo) int {
-			return cmp.Compare(a.EmbeddingDepth, b.EmbeddingDepth)
+		winner := slices.MinFunc(candidates[fields[i].JSONName], func(a, b int) int {
+			return cmp.Compare(fields[a].EmbeddingDepth, fields[b].EmbeddingDepth)
 		})
-		resolved = append(resolved, winner)
+		if winner == i {
+			resolved = append(resolved, fields[i])
+		}
 	}
 
 	return resolved

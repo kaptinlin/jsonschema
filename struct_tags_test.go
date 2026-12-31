@@ -2231,29 +2231,8 @@ func TestRequiredSortNone(t *testing.T) {
 		return
 	}
 
-	// Note: With RequiredSortNone, the order is NOT deterministic because struct field
-	// iteration order can vary due to map iteration in TagParser. We can only verify that
-	// all required fields are present, not their specific order.
-	expectedFields := map[string]bool{
-		"zebra":  true,
-		"apple":  true,
-		"mango":  true,
-		"banana": true,
-	}
-
-	if len(schema.Required) != len(expectedFields) {
-		assert.Fail(t, fmt.Sprintf("Expected %d required fields, got %d", len(expectedFields), len(schema.Required)))
-		return
-	}
-
-	// Verify all expected fields are present
-	for _, fieldName := range schema.Required {
-		if !expectedFields[fieldName] {
-			assert.Fail(t, fmt.Sprintf("Unexpected required field: %s", fieldName))
-		}
-	}
-
-	t.Logf("RequiredSortNone produced order: %v (order may vary due to map iteration)", schema.Required)
+	// RequiredSortNone keeps the struct field declaration order
+	assert.Equal(t, []string{"zebra", "apple", "mango", "banana"}, schema.Required)
 }
 
 // TestRequiredSortDefault tests that default behavior is alphabetical sorting
@@ -2322,31 +2301,17 @@ func TestRequiredSortDeterminism(t *testing.T) {
 		}
 	})
 
-	// Test RequiredSortNone - NOTE: This mode is NOT deterministic
-	// due to map iteration in TagParser, so we document this expected behavior
-	t.Run("NoneNonDeterministic", func(t *testing.T) {
+	// Test RequiredSortNone determinism: it keeps the struct field declaration order
+	t.Run("NoneDeterminism", func(t *testing.T) {
 		options := DefaultStructTagOptions()
 		options.RequiredSort = RequiredSortNone
 		options.CacheEnabled = false
 
-		// Generate multiple schemas and verify they may have different orders
-		seenOrders := make(map[string]bool)
 		for range 20 {
 			schema, err := FromStructWithOptions[TestStruct](options)
 			require.NoError(t, err)
-			jsonBytes, err := schema.MarshalJSON()
-			if err != nil {
-				t.Fatalf("Failed to marshal schema: %v", err)
-			}
-			seenOrders[string(jsonBytes)] = true
+			assert.Equal(t, []string{"zebra", "apple", "mango", "banana"}, schema.Required)
 		}
-
-		// With RequiredSortNone, we expect to see multiple different orderings
-		// due to non-deterministic map iteration in struct field processing
-		t.Logf("RequiredSortNone produced %d different orderings (multiple orderings are expected due to map iteration)", len(seenOrders))
-
-		// This is expected behavior - none mode is not deterministic unless
-		// the underlying TagParser's map iteration becomes deterministic
 	})
 }
 
