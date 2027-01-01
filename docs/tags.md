@@ -84,6 +84,12 @@ if err != nil {
 }
 ```
 
+`FromStruct` represents `[]byte` and named byte slices without custom
+marshalers as strings with `contentEncoding: "base64"`. Fixed-length byte
+arrays stay arrays of integers. A `json.RawMessage` field can hold any JSON
+value, so its schema has no inferred type. `ValidateStruct` checks the JSON
+value inside the field.
+
 ---
 
 ## Schema Configuration Options

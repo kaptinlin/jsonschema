@@ -1,6 +1,8 @@
 package jsonschema
 
 import (
+	"encoding/base64"
+	stdjson "encoding/json"
 	"fmt"
 	"reflect"
 	"slices"
@@ -143,19 +145,28 @@ func (s *Schema) evaluate(instance any, dynamicScope *DynamicScope) (*Evaluation
 	return result, evaluatedProps, evaluatedItems
 }
 
-// preprocessByteInput handles []byte input intelligently
+// preprocessByteInput distinguishes JSON documents from nested byte fields.
 func (s *Schema) preprocessByteInput(instance any) any {
-	jsonBytes, ok := instance.([]byte)
-	if !ok {
-		return instance
+	switch data := instance.(type) {
+	case byteArray:
+		// Preserve numeric bytes for callers with an explicit array schema.
+		if slices.Contains(s.Type, "string") {
+			return base64.StdEncoding.EncodeToString(data)
+		}
+	case stdjson.RawMessage:
+		var parsed any
+		if err := s.Compiler().jsonDecoder(data, &parsed); err != nil {
+			return &jsonParseError{}
+		}
+		return parsed
+	case []byte:
+		parsed, err := s.processJSONBytes(data)
+		if err != nil {
+			return &jsonParseError{}
+		}
+		return parsed
 	}
-
-	parsed, err := s.processJSONBytes(jsonBytes)
-	if err != nil {
-		return &jsonParseError{}
-	}
-
-	return parsed
+	return instance
 }
 
 type jsonParseError struct{}

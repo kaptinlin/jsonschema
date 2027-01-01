@@ -1,6 +1,7 @@
 package jsonschema
 
 import (
+	stdjson "encoding/json"
 	"fmt"
 	"reflect"
 	"testing"
@@ -2594,4 +2595,88 @@ func TestFromStructWithInvalidPattern(t *testing.T) {
 		assert.Contains(t, tagErr.StructType, "Spec", "Error should identify the Spec struct")
 		assert.Contains(t, tagErr.TagRule, "pattern=^(?!x).*$", "Error should include the full invalid pattern")
 	})
+}
+
+type integerBytes []byte
+
+func (integerBytes) MarshalJSON() ([]byte, error) {
+	return []byte("[7]"), nil
+}
+
+func TestFromStructJSONByteFields(t *testing.T) {
+	type Blob []byte
+	type Call struct {
+		Args   stdjson.RawMessage `json:"args" jsonschema:"required"`
+		Data   []byte             `json:"data" jsonschema:"required"`
+		More   []Blob             `json:"more" jsonschema:"required"`
+		IDs    [2]byte            `json:"ids" jsonschema:"required"`
+		Files  map[string][]byte  `json:"files" jsonschema:"required"`
+		Custom integerBytes       `json:"custom" jsonschema:"required"`
+	}
+
+	schema, err := FromStruct[Call]()
+	require.NoError(t, err)
+	call := Call{
+		Args:   stdjson.RawMessage(`{"a":1}`),
+		Data:   []byte("hi"),
+		More:   []Blob{Blob("abc")},
+		IDs:    [2]byte{1, 2},
+		Files:  map[string][]byte{"file": []byte("42")},
+		Custom: integerBytes{7},
+	}
+	encoded, err := stdjson.Marshal(call)
+	require.NoError(t, err)
+	var object map[string]any
+	require.NoError(t, stdjson.Unmarshal(encoded, &object))
+
+	for _, result := range []*EvaluationResult{
+		schema.ValidateJSON(encoded),
+		schema.ValidateMap(object),
+		schema.ValidateStruct(call),
+		schema.Validate(call),
+	} {
+		assert.True(t, result.IsValid(), result.DetailedErrors())
+	}
+
+	props := *schema.Properties
+	assert.Empty(t, props["args"].Type)
+	assert.Nil(t, props["args"].Items)
+	assert.Equal(t, SchemaType{"string"}, props["data"].Type)
+	assert.Equal(t, new("base64"), props["data"].ContentEncoding)
+	assert.Equal(t, SchemaType{"array"}, props["ids"].Type)
+
+	object["data"] = []any{104, 105}
+	assert.False(t, schema.ValidateMap(object).IsValid())
+	call.Args = stdjson.RawMessage(`{"a":`)
+	assert.False(t, schema.ValidateStruct(call).IsValid())
+}
+
+func TestValidateStructJSONByteValues(t *testing.T) {
+	type Call struct {
+		Args stdjson.RawMessage `json:"args"`
+		Data []byte             `json:"data"`
+	}
+
+	schema, err := NewCompiler().Compile([]byte(`{
+		"properties": {
+			"args": {"const": 9007199254740993},
+			"data": {"type": "string", "const": "aGk="}
+		}
+	}`))
+	require.NoError(t, err)
+	call := Call{Args: stdjson.RawMessage("9007199254740993"), Data: []byte("hi")}
+	assert.True(t, schema.ValidateStruct(call).IsValid())
+	call.Args = stdjson.RawMessage("9007199254740992")
+	assert.False(t, schema.ValidateStruct(call).IsValid())
+}
+
+func TestValidateStructByteLists(t *testing.T) {
+	instance := struct{ Groups [][]byte }{Groups: [][]byte{[]byte("42")}}
+	for _, properties := range []string{
+		`{"items":{"type":"string"},"const":["NDI="]}`,
+		`{"items":{"type":"array"},"const":[[52,50]]}`,
+	} {
+		schema := compileTestSchema(t, `{"properties":{"Groups":`+properties+`}}`)
+		assert.True(t, schema.ValidateStruct(instance).IsValid(), properties)
+	}
 }

@@ -28,6 +28,7 @@ package jsonschema
 // - `omitzero` provides strict zero-value checking
 
 import (
+	stdjson "encoding/json"
 	"reflect"
 	"slices"
 	"strings"
@@ -259,6 +260,10 @@ func isMissingValue(rv reflect.Value) bool {
 	}
 }
 
+// Preserve nested bytes for the field schema without treating them as
+// a top-level JSON document.
+type byteArray []byte
+
 // extractValue converts one Go value without walking nested containers.
 func extractValue(rv reflect.Value) any {
 	if rv.Kind() == reflect.Pointer {
@@ -276,21 +281,28 @@ func extractValue(rv reflect.Value) any {
 	if rv.Kind() == reflect.Interface {
 		return value
 	}
-	switch v := value.(type) {
-	case time.Time:
+	if v, ok := value.(time.Time); ok {
 		return v.Format(time.RFC3339)
-	case []byte:
-		// Nested bytes are array elements, not a document for preprocessByteInput.
-		type byteArray []byte
-		return byteArray(v)
+	}
+	if rv.Kind() == reflect.Slice {
+		if isRawJSON(rv.Type()) {
+			return stdjson.RawMessage(rv.Bytes())
+		}
+		if isBase64Slice(rv.Type()) {
+			return byteArray(rv.Bytes())
+		}
 	}
 	return value
 }
 
 // Struct fields need converted array elements even for whole-value comparisons
 // such as const and enum. Preserve shared and cyclic references within a field.
-func extractFieldValue(rv reflect.Value, converted map[jsonVisit][]any) any {
+func (s *Schema) extractFieldValue(rv reflect.Value, converted map[jsonVisit][]any) any {
 	value := extractValue(rv)
+	switch value.(type) {
+	case byteArray, stdjson.RawMessage:
+		return s.preprocessByteInput(value)
+	}
 	array := reflect.ValueOf(value)
 	if rv.Kind() == reflect.Interface || !isArrayKind(array.Kind()) {
 		return value
@@ -307,8 +319,12 @@ func extractFieldValue(rv reflect.Value, converted map[jsonVisit][]any) any {
 	if tracked {
 		converted[visit] = items
 	}
+	itemSchema := s.Items
+	if itemSchema == nil {
+		itemSchema = s
+	}
 	for i := range items {
-		items[i] = extractFieldValue(array.Index(i), converted)
+		items[i] = itemSchema.extractFieldValue(array.Index(i), converted)
 	}
 	return items
 }
@@ -380,7 +396,7 @@ func (s *Schema) objectMembers(instance any, evaluated map[string]bool) map[stri
 				continue
 			}
 			if unevaluated && s.UnevaluatedProperties.Boolean == nil {
-				object[name] = extractFieldValue(value, nil)
+				object[name] = s.UnevaluatedProperties.extractFieldValue(value, nil)
 			} else {
 				object[name] = nil // Only field presence matters.
 			}
@@ -391,7 +407,7 @@ func (s *Schema) objectMembers(instance any, evaluated map[string]bool) map[stri
 		object := make(map[string]any, rv.Len())
 		for it := rv.MapRange(); it.Next(); {
 			value := it.Value()
-			if value.Kind() == reflect.Pointer {
+			if value.Kind() == reflect.Pointer || (value.Kind() == reflect.Slice && value.Type().Elem().Kind() == reflect.Uint8) {
 				object[it.Key().String()] = extractValue(value)
 			} else {
 				object[it.Key().String()] = value.Interface()
@@ -417,7 +433,7 @@ func evaluatePropertiesStruct(schema *Schema, structValue reflect.Value, fieldCa
 			if shouldOmitField(fieldInfo, fieldValue) {
 				continue
 			}
-			value = extractFieldValue(fieldValue, nil)
+			value = propSchema.extractFieldValue(fieldValue, nil)
 		} else if !slices.Contains(schema.Required, propName) || propSchema.Default != nil {
 			continue
 		}
@@ -510,7 +526,7 @@ func evaluatePatternPropertiesStruct(schema *Schema, structValue reflect.Value, 
 			}
 			if re.MatchString(jsonName) {
 				evaluatedProps[jsonName] = true
-				result, _, _ := patternSchema.evaluate(extractFieldValue(fieldValue, nil), dynamicScope)
+				result, _, _ := patternSchema.evaluate(patternSchema.extractFieldValue(fieldValue, nil), dynamicScope)
 				if result != nil {
 					result.setPropertyPaths("/patternProperties", jsonName)
 					result.SetSchemaLocation(schema.SchemaLocation("/patternProperties/" + jsonpointer.EscapeToken(pattern)))
@@ -546,7 +562,7 @@ func evaluateAdditionalPropertiesStruct(schema *Schema, structValue reflect.Valu
 			continue
 		}
 
-		value := extractFieldValue(fieldValue, nil)
+		value := schema.AdditionalProperties.extractFieldValue(fieldValue, nil)
 		result, _, _ := schema.AdditionalProperties.evaluate(value, dynamicScope)
 		if result != nil {
 			result.setPropertyPaths("/additionalProperties", jsonName)
