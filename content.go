@@ -25,7 +25,7 @@ func evaluateContent(schema *Schema, instance any, _ map[string]bool, _ map[int]
 
 	// Decode the content if encoding is specified
 	if schema.ContentEncoding != nil {
-		decoder, exists := schema.compiler.Decoders[*schema.ContentEncoding]
+		decoder, exists := schema.Compiler().Decoders[*schema.ContentEncoding]
 		if !exists {
 			return nil, NewEvaluationError("contentEncoding", "unsupported_encoding", "Encoding '{encoding}' is not supported", map[string]any{
 				"encoding": *schema.ContentEncoding,
@@ -44,7 +44,7 @@ func evaluateContent(schema *Schema, instance any, _ map[string]bool, _ map[int]
 
 	// Handle content media type validation
 	if schema.ContentMediaType != nil {
-		unmarshal, exists := schema.compiler.MediaTypes[*schema.ContentMediaType]
+		unmarshal, exists := schema.Compiler().MediaTypes[*schema.ContentMediaType]
 		if !exists {
 			return nil, NewEvaluationError("contentMediaType", "unsupported_media_type", "Media type '{media_type}' is not supported", map[string]any{
 				"media_type": *schema.ContentMediaType,

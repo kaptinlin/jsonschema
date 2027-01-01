@@ -1,12 +1,17 @@
 package jsonschema
 
 import (
+	"encoding"
+	stdjson "encoding/json"
 	"fmt"
 	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 
 	"github.com/kaptinlin/jsonschema/pkg/tagparser"
 )
@@ -518,6 +523,26 @@ func (g *structTagGenerator) validateFieldRules(structType reflect.Type, fieldIn
 	return nil
 }
 
+func isRawJSON(t reflect.Type) bool {
+	return t == reflect.TypeFor[stdjson.RawMessage]() || t == reflect.TypeFor[jsontext.Value]()
+}
+
+// encoding/json encodes byte slices as base64, unless the slice or its
+// elements provide their own encoding. Fixed-length arrays stay arrays.
+func isBase64Slice(t reflect.Type) bool {
+	if t.Kind() != reflect.Slice || t.Elem().Kind() != reflect.Uint8 {
+		return false
+	}
+	for _, typ := range []reflect.Type{reflect.PointerTo(t), reflect.PointerTo(t.Elem())} {
+		if typ.Implements(reflect.TypeFor[stdjson.Marshaler]()) ||
+			typ.Implements(reflect.TypeFor[json.MarshalerTo]()) ||
+			typ.Implements(reflect.TypeFor[encoding.TextMarshaler]()) {
+			return false
+		}
+	}
+	return true
+}
+
 // getSchemaFromTypeWithMapping converts Go types to JSON Schema using reused schemagen logic
 func (g *structTagGenerator) getSchemaFromTypeWithMapping(fieldType reflect.Type) (*Schema, error) {
 	kind := fieldType.Kind()
@@ -540,6 +565,12 @@ func (g *structTagGenerator) getSchemaFromTypeWithMapping(fieldType reflect.Type
 	case reflect.Bool:
 		return Boolean(), nil
 	case reflect.Slice, reflect.Array:
+		if isRawJSON(fieldType) {
+			return Any(), nil
+		}
+		if isBase64Slice(fieldType) {
+			return String(ContentEncoding("base64")), nil
+		}
 		return g.handleArrayType(fieldType)
 	case reflect.Map:
 		return g.handleMapType(fieldType)
